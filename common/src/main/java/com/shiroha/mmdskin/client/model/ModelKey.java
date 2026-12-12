@@ -17,6 +17,11 @@ public record ModelKey(String modelName, String ownerId, Usage usage) {
         return value;
     }
 
+    public ModelKey withUsage(Usage targetUsage) {
+        Objects.requireNonNull(targetUsage, "targetUsage");
+        return usage == targetUsage ? this : new ModelKey(modelName, ownerId, targetUsage);
+    }
+
     public enum Usage {
         ENTITY,
         FIRST_PERSON,

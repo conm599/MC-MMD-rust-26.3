@@ -179,7 +179,16 @@ impl MmdRagdoll {
 
         // 4. 物理世界
         let mut p = params.clone();
-        p.thickness = p.thickness.max(0.1);
+        p.thickness = if p.thickness.is_finite() { p.thickness.max(0.1) } else { 1.0 };
+        if !p.unit_to_m.is_finite() || p.unit_to_m <= 1e-6 {
+            p.unit_to_m = UNIT_TO_M;
+        }
+        if !p.gravity_y.is_finite() {
+            p.gravity_y = -9.81 / p.unit_to_m;
+        }
+        if !p.initial_velocity.is_finite() {
+            p.initial_velocity = Vec3::ZERO;
+        }
         let world = BulletWorld::new(0.0, p.gravity_y, 0.0)?;
 
         // 5. 地面（运动学薄盒，可整体平移）
@@ -235,7 +244,12 @@ impl MmdRagdoll {
 
             // 骨骼回写偏移：bone_left_new = body_pose_left * offset
             let bone_left = inv_z(body_spec.bone_bind);
-            let bone_offset = body0.inverse() * bone_left;
+            let body0_inv = if body0.is_finite() && body0.determinant().abs() > 1e-8 {
+                body0.inverse()
+            } else {
+                Mat4::IDENTITY
+            };
+            let bone_offset = body0_inv * bone_left;
 
             let mass = body_spec.mass_kg * (p.total_mass_kg / 50.0);
             let info = RigidBodyInfo {
@@ -301,8 +315,17 @@ impl MmdRagdoll {
             // 关节世界位姿：锚点 = 子骨骼原点，旋转 = 约束帧（右手组装 → inv_z）
             let anchor_rh = child.bone_bind.w_axis.truncate();
             let frame_world = inv_z(Mat4::from_rotation_translation(js.frame_rot, anchor_rh));
-            let frame_a = parent_body.get_transform().inverse() * frame_world;
-            let frame_b = child_body.get_transform().inverse() * frame_world;
+            let parent_t = parent_body.get_transform();
+            let child_t = child_body.get_transform();
+            if !parent_t.is_finite()
+                || parent_t.determinant().abs() <= 1e-8
+                || !child_t.is_finite()
+                || child_t.determinant().abs() <= 1e-8
+            {
+                continue;
+            }
+            let frame_a = parent_t.inverse() * frame_world;
+            let frame_b = child_t.inverse() * frame_world;
 
             let constraint =
                 BulletConstraint::new_6dof_spring(parent_body, child_body, frame_a, frame_b, true);
@@ -338,10 +361,12 @@ impl MmdRagdoll {
             });
         }
 
-        // 8. 接管骨骼集合 = 各段驱动骨
+        // 8. 接管骨骼集合 = 实际成功创建 Bullet 刚体的驱动骨
         let mut ragdoll_bone_indices = std::collections::HashSet::new();
         for b in &bodies {
-            ragdoll_bone_indices.insert(b.bone_index);
+            if b.bullet_body.is_some() {
+                ragdoll_bone_indices.insert(b.bone_index);
+            }
         }
 
         // 9. 初速度
@@ -378,14 +403,22 @@ impl MmdRagdoll {
 
     /// 步进 + 回写骨骼（每帧调用，在 update_node_animation(false) 之前）
     pub fn step(&mut self, bones: &mut BoneManager, delta_time: f32) {
-        let dt = delta_time.clamp(0.001, 0.1);
-        let fixed_dt = 1.0 / self.fps;
-        self.world.step(dt, self.max_substeps, fixed_dt);
+        let dt = if delta_time.is_finite() {
+            delta_time.clamp(0.001, 0.1)
+        } else {
+            0.016
+        };
+        let fixed_dt = 1.0 / self.fps.max(1.0);
+        self.world.step(dt, self.max_substeps.max(1), fixed_dt);
 
         // 速度钳制（防爆炸，同 MMDPhysics 惯例）
         // 上限是"世界 20 m/s"，换算到模型单位要除以实际单位换算
         // （= 0.09 × 用户模型缩放，JNI 层从 params[14] 传进来）。
-        let unit_to_m = self.params.unit_to_m;
+        let unit_to_m = if self.params.unit_to_m.is_finite() && self.params.unit_to_m > 1e-6 {
+            self.params.unit_to_m
+        } else {
+            UNIT_TO_M
+        };
         let max_lin = 20.0 / unit_to_m;
         let max_ang = 25.0;
         let (max_lin_sq, max_ang_sq) = (max_lin * max_lin, max_ang * max_ang);
@@ -393,13 +426,17 @@ impl MmdRagdoll {
             if let Some(ref body) = b.bullet_body {
                 let v = body.get_linear_velocity();
                 let sq = v.length_squared();
-                if sq > max_lin_sq {
+                if !v.is_finite() {
+                    body.set_linear_velocity(0.0, 0.0, 0.0);
+                } else if sq > max_lin_sq {
                     let c = v * (max_lin / sq.sqrt());
                     body.set_linear_velocity(c.x, c.y, c.z);
                 }
                 let w = body.get_angular_velocity();
                 let sq = w.length_squared();
-                if sq > max_ang_sq {
+                if !w.is_finite() {
+                    body.set_angular_velocity(0.0, 0.0, 0.0);
+                } else if sq > max_ang_sq {
                     let c = w * (max_ang / sq.sqrt());
                     body.set_angular_velocity(c.x, c.y, c.z);
                 }
@@ -407,13 +444,17 @@ impl MmdRagdoll {
         }
 
         // 逃逸兜底（lab rescueEscaped：y<floor 或 NaN → 重置到初始位姿）
-        // 深度同样是"世界米"，换算到模型单位要用实际单位换算。
-        let rescue_y = self.ground_y - 1.5 / unit_to_m * 10.0;
+        // 深度同样是"世界米"，换算到模型单位要用实际单位换算（1.5m / unit_to_m）。
+        let rescue_y = self.ground_y - 1.5 / unit_to_m;
         for b in &self.bodies {
             let Some(ref body) = b.bullet_body else { continue };
             let t = body.get_transform();
             let pos = t.w_axis.truncate();
-            if !pos.is_finite() || pos.y < rescue_y || pos.x.abs() > 700.0 || pos.z.abs() > 700.0
+            if !t.is_finite()
+                || !pos.is_finite()
+                || pos.y < rescue_y
+                || pos.x.abs() > 700.0
+                || pos.z.abs() > 700.0
             {
                 body.set_transform(b.initial_transform);
                 body.set_linear_velocity(0.0, 0.0, 0.0);
@@ -424,8 +465,15 @@ impl MmdRagdoll {
         // 回写：刚体 → 骨骼全局矩阵（父段先于子段，BODY_PARTS 顺序保证）
         for b in &self.bodies {
             if let Some(ref body) = b.bullet_body {
-                let bone_left = body.get_transform() * b.bone_offset;
-                bones.set_global_transform_physics(b.bone_index, inv_z(bone_left));
+                let t = body.get_transform();
+                if !t.is_finite() {
+                    continue;
+                }
+                let bone_left = t * b.bone_offset;
+                let bone_right = inv_z(bone_left);
+                if bone_right.is_finite() {
+                    bones.set_global_transform_physics(b.bone_index, bone_right);
+                }
             }
         }
         // 从属骨（D骨/足先EX/手指/饰品）跟随新姿势
@@ -450,13 +498,18 @@ impl MmdRagdoll {
 
     /// 施加速度增量（模型局部 Bullet 空间，单位/秒）
     pub fn apply_velocity_delta(&mut self, delta: Vec3, upper_body_only: bool) {
+        if !delta.is_finite() {
+            return;
+        }
         for b in &self.bodies {
             if upper_body_only && b.part_index > spec::UPPER_BODY_MAX_PART {
                 continue;
             }
             if let Some(ref body) = b.bullet_body {
                 let v = body.get_linear_velocity();
-                body.set_linear_velocity(v.x + delta.x, v.y + delta.y, v.z + delta.z);
+                if v.is_finite() {
+                    body.set_linear_velocity(v.x + delta.x, v.y + delta.y, v.z + delta.z);
+                }
             }
         }
     }

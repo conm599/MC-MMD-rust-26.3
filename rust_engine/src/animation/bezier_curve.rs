@@ -25,10 +25,19 @@ pub struct BezierCurve {
 impl BezierCurve {
     const P0: Vec2 = Vec2::ZERO;
     const P1: Vec2 = Vec2::ONE;
+    const MAX_INTERVAL: u32 = 4096;
 
     /// 创建新的贝塞尔曲线
     pub fn new(c0: Vec2, c1: Vec2, interval: u32) -> Self {
-        let interval = interval.max(1);
+        let interval = interval.clamp(1, Self::MAX_INTERVAL);
+        let c0 = Vec2::new(
+            if c0.x.is_finite() { c0.x } else { 0.0 },
+            if c0.y.is_finite() { c0.y } else { 0.0 },
+        );
+        let c1 = Vec2::new(
+            if c1.x.is_finite() { c1.x } else { 1.0 },
+            if c1.y.is_finite() { c1.y } else { 1.0 },
+        );
         let mut points = Vec::with_capacity((interval + 1) as usize);
         let interval_f = interval as f32;
 
@@ -43,8 +52,8 @@ impl BezierCurve {
             points.push(point);
         }
 
-        // 按 X 排序以便查找
-        points.sort_unstable_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+        // 按 X 排序以便查找（使用 total_cmp 避免 NaN 时 panic）
+        points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
 
         Self {
             points,
@@ -191,6 +200,7 @@ impl Default for BezierCurveCache {
 
 impl BezierCurveFactory for BezierCurveCache {
     fn get_or_new(&self, c0: [u8; 2], c1: [u8; 2], interval: u32) -> Arc<BezierCurve> {
+        let interval = interval.clamp(1, BezierCurve::MAX_INTERVAL);
         let key = CurveCacheKey { c0, c1 };
         let c0_f = Vec2::new(c0[0] as f32 / 127.0, c0[1] as f32 / 127.0);
         let c1_f = Vec2::new(c1[0] as f32 / 127.0, c1[1] as f32 / 127.0);
@@ -269,5 +279,16 @@ mod tests {
 
         // 应该返回相同的 Arc
         assert!(Arc::ptr_eq(&curve1, &curve2));
+    }
+
+    #[test]
+    fn test_interval_bound_and_nan_safety() {
+        let curve = BezierCurve::new(
+            Vec2::new(f32::NAN, 0.2),
+            Vec2::new(0.8, f32::NAN),
+            u32::MAX,
+        );
+        assert!(curve.points.len() <= (BezierCurve::MAX_INTERVAL + 1) as usize);
+        assert!(curve.value(0.5).is_finite());
     }
 }

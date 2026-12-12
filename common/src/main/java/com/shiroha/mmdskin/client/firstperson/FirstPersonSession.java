@@ -36,6 +36,7 @@ public final class FirstPersonSession implements AutoCloseable {
     private float modelScale = 1.0F;
     private Vec3 vrModelRootOffset = Vec3.ZERO;
     private boolean vrModelRootOffsetValid;
+    private long lastPreparedFrameId = Long.MIN_VALUE;
 
     public FirstPersonSession(ModelRepository models, NativeModelPort modelPort, VrRuntimePort vrRuntime) {
         this.models = Objects.requireNonNull(models, "models");
@@ -68,6 +69,11 @@ public final class FirstPersonSession implements AutoCloseable {
 
     public PreparedModel prepareModel(MmdModelInstance model, Player player,
                                       float partialTick, float effectiveModelScale) {
+        return prepareModel(model, player, partialTick, effectiveModelScale, Long.MIN_VALUE);
+    }
+
+    public PreparedModel prepareModel(MmdModelInstance model, Player player,
+                                      float partialTick, float effectiveModelScale, long frameId) {
         Objects.requireNonNull(model, "model");
         Objects.requireNonNull(player, "player");
         long nextHandle = model.nativeHandle();
@@ -118,9 +124,15 @@ public final class FirstPersonSession implements AutoCloseable {
         if (vrModeChanged) {
             vrRuntime.applyMmdRenderState(nextVr);
         }
+        boolean alreadyPreparedThisFrame = frameId != Long.MIN_VALUE && lastPreparedFrameId == frameId;
+        if (frameId != Long.MIN_VALUE) {
+            lastPreparedFrameId = frameId;
+        }
         if (nextVr) {
-            vrRuntime.updateModelVr(nextHandle, player, partialTick,
-                    ConfigManager.getVRArmIKStrength(), localVrModelRootOffset(player));
+            if (!alreadyPreparedThisFrame || vrModeChanged) {
+                vrRuntime.updateModelVr(nextHandle, player, partialTick,
+                        ConfigManager.getVRArmIKStrength(), localVrModelRootOffset(player));
+            }
         } else {
             clearVrRootOffset();
         }
@@ -157,6 +169,10 @@ public final class FirstPersonSession implements AutoCloseable {
         return eyeBoneValid;
     }
 
+    public long activeModelHandle() {
+        return modelHandle;
+    }
+
     public Vec3 scaledEyeBoneOffset() {
         float scale = 0.09F * modelScale;
         return new Vec3(
@@ -187,6 +203,7 @@ public final class FirstPersonSession implements AutoCloseable {
         vrActive = false;
         vrEyePassActive = false;
         modelScale = 1.0F;
+        lastPreparedFrameId = Long.MIN_VALUE;
         clearEyeAnchor();
         clearVrRootOffset();
         if (hadActiveState) {

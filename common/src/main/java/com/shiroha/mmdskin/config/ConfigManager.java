@@ -172,6 +172,10 @@ public final class ConfigManager {
         return provider != null ? provider.isPhysicsDebugLog() : false;
     }
 
+    public static boolean isPhysicsArmAvoidanceEnabled() {
+        return provider != null ? provider.isPhysicsArmAvoidanceEnabled() : false;
+    }
+
     public static int getMaxPhysicsModelsPerFrame() {
         return provider != null ? provider.getMaxPhysicsModelsPerFrame() : 10;
     }
@@ -190,6 +194,16 @@ public final class ConfigManager {
 
     public static float getFirstPersonCameraVerticalOffset() {
         return provider != null ? provider.getFirstPersonCameraVerticalOffset() : 0.0f;
+    }
+
+    public static boolean isModelHeightArmReachEnabled() {
+        return provider != null && provider.isModelHeightArmReachEnabled();
+    }
+
+    public static void setModelHeightArmReachEnabled(boolean enabled) {
+        if (provider != null) {
+            provider.setModelHeightArmReachEnabled(enabled);
+        }
     }
 
     public static int getTextureCacheBudgetMB() {

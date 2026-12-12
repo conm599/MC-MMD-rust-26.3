@@ -11,6 +11,8 @@ public final class NetworkOpCode {
     public static final int REQUEST_ALL_MODELS = 10;
     public static final int STAGE_MULTI = 11;
     public static final int BONE_SYNC = 12;
+    /** C↔S：有效视点高度与臂长倍率同步（格式："viewpointHeight|reachMultiplier" 或 "reset"）。 */
+    public static final int VIEWPOINT_SYNC = 13;
 
     // ===== 模型分发（房主主动授权后，服务器把模型文件分发给客户端） =====
     /** S→C：可分发模型清单。 */
@@ -27,7 +29,7 @@ public final class NetworkOpCode {
     public static boolean isStringPayload(int opCode) {
         return opCode == CUSTOM_ANIM || opCode == MODEL_SELECT
                 || opCode == MORPH_SYNC || opCode == REQUEST_ALL_MODELS
-                || opCode == STAGE_MULTI
+                || opCode == STAGE_MULTI || opCode == VIEWPOINT_SYNC
                 || opCode == DISTRIB_REQUEST || opCode == DISTRIB_COMPLETE;
     }
 

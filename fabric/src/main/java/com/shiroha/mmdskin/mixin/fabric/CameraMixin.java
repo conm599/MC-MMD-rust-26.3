@@ -7,6 +7,8 @@ import com.shiroha.mmdskin.player.ragdoll.RagdollManager;
 import com.shiroha.mmdskin.stage.client.camera.MMDCameraController;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import org.joml.Quaternionf;
@@ -122,6 +124,14 @@ public abstract class CameraMixin {
         var runtime = MmdClientRenderRuntime.currentIfInstalled().orElse(null);
         if (runtime == null) {
             return;
+        }
+        if (!detached && entity instanceof LocalPlayer localPlayer) {
+            runtime.firstPerson().localModels().syncEyeAnchorBeforeCamera(
+                    Minecraft.getInstance(),
+                    partialTick,
+                    deltaTracker.getGameTimeDeltaTicks(),
+                    runtime.frameId() + 1L,
+                    YsmCompat.isYsmActive(localPlayer));
         }
         runtime.firstPerson().camera()
                 .resolve(entity, partialTick, detached)

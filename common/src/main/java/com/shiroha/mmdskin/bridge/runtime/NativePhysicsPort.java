@@ -5,4 +5,7 @@ public interface NativePhysicsPort {
     void configure(boolean enabled, float gravityY, float physicsFps, int maxSubstepCount,
                    float inertiaStrength, float maxLinearVelocity, float maxAngularVelocity,
                    boolean jointsEnabled, boolean kinematicFilter, boolean debugLog);
+
+    default void setArmAvoidanceEnabled(boolean enabled) {
+    }
 }

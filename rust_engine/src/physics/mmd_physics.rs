@@ -46,13 +46,23 @@ impl MMDPhysics {
     /// 创建新的物理世界（C++ OOM 时返回 None）
     pub fn new() -> Option<Self> {
         let config = get_config();
-        let world = BulletWorld::new(0.0, config.gravity_y, 0.0)?;
+        let safe_fps = if config.physics_fps.is_finite() && config.physics_fps > 1.0 {
+            config.physics_fps
+        } else {
+            60.0
+        };
+        let safe_gravity = if config.gravity_y.is_finite() {
+            config.gravity_y
+        } else {
+            -98.0
+        };
+        let world = BulletWorld::new(0.0, safe_gravity, 0.0)?;
 
         if config.debug_log {
             log::info!(
                 "[Bullet3] 物理世界创建: FPS={}, 重力Y={}",
-                config.physics_fps,
-                config.gravity_y
+                safe_fps,
+                safe_gravity
             );
         }
 
@@ -60,8 +70,8 @@ impl MMDPhysics {
             joints: Vec::new(),
             rigid_bodies: Vec::new(),
             world,
-            fps: config.physics_fps,
-            max_substep_count: config.max_substep_count,
+            fps: safe_fps,
+            max_substep_count: config.max_substep_count.max(1),
             dynamic_bone_indices: HashSet::new(),
             dynamic_bone_buf: Vec::new(),
             prev_model_position: None,
@@ -228,8 +238,16 @@ impl MMDPhysics {
         model_transform: Mat4,
         config: &PhysicsConfig,
     ) {
-        let dt = delta_time.max(0.001);
+        let dt = if delta_time.is_finite() {
+            delta_time.clamp(0.001, 0.1)
+        } else {
+            0.016
+        };
         let curr_pos = model_transform.w_axis.truncate();
+        if !curr_pos.is_finite() {
+            self.sync_bodies(bone_transforms);
+            return;
+        }
 
         // 计算模型世界速度
         let model_velocity = if let Some(prev_pos) = self.prev_model_position {
@@ -295,13 +313,27 @@ impl MMDPhysics {
     /// Bullet3 没有内置全局速度限制，需在每步后手动截断超速刚体，
     /// 防止卡顿帧或极端力导致的物理爆炸。
     pub fn step_simulation(&self, delta_time: f32, config: &PhysicsConfig) {
-        let fixed_dt = 1.0 / self.fps;
+        if !delta_time.is_finite() || delta_time <= 0.0 {
+            return;
+        }
+        let dt = delta_time.clamp(0.001, 0.1);
+        let fixed_dt = 1.0 / self.fps.max(1.0);
         self.world
-            .step(delta_time, self.max_substep_count, fixed_dt);
+            .step(dt, self.max_substep_count.max(1), fixed_dt);
 
         // 速度钳制
-        let max_lin = config.max_linear_velocity;
-        let max_ang = config.max_angular_velocity;
+        let max_lin = if config.max_linear_velocity.is_finite() && config.max_linear_velocity > 0.0
+        {
+            config.max_linear_velocity
+        } else {
+            20.0
+        };
+        let max_ang = if config.max_angular_velocity.is_finite() && config.max_angular_velocity > 0.0
+        {
+            config.max_angular_velocity
+        } else {
+            20.0
+        };
         let max_lin_sq = max_lin * max_lin;
         let max_ang_sq = max_ang * max_ang;
 
@@ -312,14 +344,18 @@ impl MMDPhysics {
             if let Some(ref body) = rb_data.bullet_body {
                 let lin_vel = body.get_linear_velocity();
                 let lin_sq = lin_vel.length_squared();
-                if lin_sq > max_lin_sq {
+                if !lin_vel.is_finite() {
+                    body.set_linear_velocity(0.0, 0.0, 0.0);
+                } else if lin_sq > max_lin_sq {
                     let clamped = lin_vel * (max_lin / lin_sq.sqrt());
                     body.set_linear_velocity(clamped.x, clamped.y, clamped.z);
                 }
 
                 let ang_vel = body.get_angular_velocity();
                 let ang_sq = ang_vel.length_squared();
-                if ang_sq > max_ang_sq {
+                if !ang_vel.is_finite() {
+                    body.set_angular_velocity(0.0, 0.0, 0.0);
+                } else if ang_sq > max_ang_sq {
                     let clamped = ang_vel * (max_ang / ang_sq.sqrt());
                     body.set_angular_velocity(clamped.x, clamped.y, clamped.z);
                 }
@@ -341,6 +377,9 @@ impl MMDPhysics {
             }
             if let Some(ref body) = rb_data.bullet_body {
                 let rb_matrix = body.get_transform();
+                if !rb_matrix.is_finite() {
+                    continue;
+                }
                 let new_bone_left = match rb_data.physics_mode {
                     PhysicsMode::Physics => rb_data.compute_bone_matrix(rb_matrix),
                     PhysicsMode::PhysicsWithBone => {
@@ -356,7 +395,10 @@ impl MMDPhysics {
                     PhysicsMode::FollowBone => unreachable!(),
                 };
                 // 左手 → inv_z → 右手
-                bone_transforms[bone_idx as usize] = super::inv_z(new_bone_left);
+                let bone_right = super::inv_z(new_bone_left);
+                if bone_right.is_finite() {
+                    bone_transforms[bone_idx as usize] = bone_right;
+                }
             }
         }
     }
@@ -425,6 +467,9 @@ impl MMDPhysics {
             }
             if let Some(ref body) = rb_data.bullet_body {
                 let rb_matrix = body.get_transform();
+                if !rb_matrix.is_finite() {
+                    continue;
+                }
                 let new_bone_left = match rb_data.physics_mode {
                     PhysicsMode::Physics => rb_data.compute_bone_matrix(rb_matrix),
                     PhysicsMode::PhysicsWithBone => {
@@ -438,8 +483,11 @@ impl MMDPhysics {
                     }
                     PhysicsMode::FollowBone => unreachable!(),
                 };
-                self.dynamic_bone_buf
-                    .push((bone_idx as usize, super::inv_z(new_bone_left)));
+                let bone_right = super::inv_z(new_bone_left);
+                if bone_right.is_finite() {
+                    self.dynamic_bone_buf
+                        .push((bone_idx as usize, bone_right));
+                }
             }
         }
         &self.dynamic_bone_buf

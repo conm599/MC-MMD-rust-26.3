@@ -84,11 +84,21 @@ impl MmdRigidBodyData {
         // 骨骼在右手坐标（Z 翻转），刚体在左手坐标（MMD 原生），需 InvZ 对齐
         let body_offset_matrix = if let Some(bone_transform) = bone_global_transform {
             let bone_left = super::inv_z(bone_transform);
-            bone_left.inverse() * rb_world_matrix
+            if bone_left.is_finite() && bone_left.determinant().abs() > 1e-8 {
+                bone_left.inverse() * rb_world_matrix
+            } else {
+                rb_world_matrix
+            }
         } else {
             rb_world_matrix
         };
-        let body_offset_matrix_inverse = body_offset_matrix.inverse();
+        let body_offset_matrix_inverse = if body_offset_matrix.is_finite()
+            && body_offset_matrix.determinant().abs() > 1e-8
+        {
+            body_offset_matrix.inverse()
+        } else {
+            Mat4::IDENTITY
+        };
 
         Self {
             name: pmx_rb.local_name.clone(),

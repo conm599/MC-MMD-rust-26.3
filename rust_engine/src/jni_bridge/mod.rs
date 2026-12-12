@@ -13,7 +13,7 @@ pub(crate) use animation_handle::AnimationHandle;
 pub(crate) use error::{catch_bridge, BridgeError, BridgeResult};
 pub(crate) use model_handle::ModelHandle;
 pub(crate) use render_data::ABI_VERSION;
-pub(crate) use runtime::{ANIMATIONS, FBX_CACHE, MODELS, NATIVE_RUNTIME};
+pub(crate) use runtime::NATIVE_RUNTIME;
 pub(crate) use texture_handle::TextureHandle;
 
 use crate::animation::VmdAnimation;

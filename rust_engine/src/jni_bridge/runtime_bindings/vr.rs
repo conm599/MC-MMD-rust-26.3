@@ -5,24 +5,18 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetVRTrack
     env: JNIEnv,
     _class: JClass,
     model: jlong,
-    tracking_data: jni::objects::JFloatArray,
+    tracking_data: JFloatArray,
 ) {
-    let mut buf = [0.0f32; 21];
-    if env
-        .get_float_array_region(&tracking_data, 0, &mut buf)
-        .is_err()
-    {
-        return;
-    }
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let mut m = model_arc.lock().unwrap();
+    bridge_or("SetVRTrackingData", (), || {
+        let buf = read_float_array_checked::<21>(&env, &tracking_data, "SetVRTrackingData")?;
+        let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+        let mut m = model_arc.lock()?;
         m.set_vr_tracking_data(&buf);
-    }
+        Ok(())
+    });
 }
 
 // 启用/禁用 VR 模式
-
 #[no_mangle]
 pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetVREnabled(
     _env: JNIEnv,
@@ -30,11 +24,10 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetVREnabl
     model: jlong,
     enabled: jboolean,
 ) {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let mut m = model_arc.lock().unwrap();
+    with_model_or("SetVREnabled", model, (), |m| {
         m.set_vr_enabled(enabled != 0);
-    }
+        Ok(())
+    });
 }
 
 // 设置 VR IK 参数
@@ -45,13 +38,10 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetVRIKPar
     model: jlong,
     arm_ik_strength: jfloat,
 ) {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let mut m = model_arc.lock().unwrap();
-        m.set_vr_ik_strength(arm_ik_strength);
-    }
+    with_model_or("SetVRIKParams", model, (), |m| {
+        if arm_ik_strength.is_finite() {
+            m.set_vr_ik_strength(arm_ik_strength);
+        }
+        Ok(())
+    });
 }
-
-// 设置 VR 手部渲染模式（0=全身, 1=仅左手, 2=仅右手）
-
-// 加载 VRM 模型

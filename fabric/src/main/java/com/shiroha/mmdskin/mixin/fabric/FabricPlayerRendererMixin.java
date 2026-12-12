@@ -2,8 +2,10 @@
 package com.shiroha.mmdskin.mixin.fabric;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.client.draw.EntityBaseRenderBridge;
 import com.shiroha.mmdskin.client.draw.MmdRenderRouter;
+import com.shiroha.mmdskin.client.frame.MmdRenderSnapshot;
 import com.shiroha.mmdskin.client.frame.MmdRenderStateExtension;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.EntityRenderer;
@@ -28,26 +30,46 @@ public abstract class FabricPlayerRendererMixin
         super(context);
     }
 
-    // 26.3 起 LivingEntityRenderer 的入口从 render(...) 换成 submit(...)，
-    // 并且不再传 packedLight（光照等级在 EntityRenderState.lightCoords 里）。
-    //
-    // 26.2 适配：26.2 的 submit 只有泛型那一个（擦除后参数是 EntityRenderState），
-    // 没有 26.3 的 LivingEntityRenderState 重载，所以描述符与回调参数都要用
-    // EntityRenderState（内部照样按 instanceof 分流）。
+    // 26.2 的 LivingEntityRenderer.submit(S, ...) 擦除后精确描述符为 LivingEntityRenderState，
+    // EntityRenderState 重载只是 javac 生成的 synthetic 桥接方法；直接注入 LivingEntityRenderState 重载。
     @Inject(
-            method = "submit(Lnet/minecraft/client/renderer/entity/state/EntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V",
+            method = "submit(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V",
             at = @At("HEAD"), cancellable = true)
-    private void mmdskin$routeBody(EntityRenderState state, PoseStack poseStack,
+    private void mmdskin$routeBody(LivingEntityRenderState state, PoseStack poseStack,
                                    SubmitNodeCollector collector, CameraRenderState camera,
                                    CallbackInfo callback) {
         if (!(state instanceof MmdRenderStateExtension extension)) {
             return;
         }
-        int packedLight = state.lightCoords;
-        MmdRenderRouter.Result result = state instanceof AvatarRenderState playerState
-                ? MmdRenderRouter.routePlayer(extension.mmdskin$snapshot(), playerState,
-                        poseStack, collector, packedLight, false)
-                : MmdRenderRouter.route(extension.mmdskin$snapshot(), poseStack, packedLight, false);
+        MmdRenderSnapshot snapshot = extension.mmdskin$snapshot();
+        if (snapshot == null) {
+            return;
+        }
+        // InventoryScreen.extractEntityInInventoryFollowsMouse 在 createRenderState 之后
+        // 会覆写 state.bodyRot / yRot / xRot / scale，这里必须在提交前同步到快照上。
+        snapshot = snapshot.withPose(snapshot.pose().withOrientation(state.bodyRot, state.yRot, state.xRot));
+        boolean isInventory = snapshot.context() == MmdRenderSnapshot.Context.INVENTORY
+                || MmdClientRenderRuntime.currentIfInstalled()
+                        .map(runtime -> runtime.inventory().active())
+                        .orElse(false);
+        int packedLight = isInventory ? 0xF000F0 : state.lightCoords;
+        boolean pushedInventoryScale = isInventory
+                && Float.isFinite(state.scale) && state.scale > 0.0F && state.scale != 1.0F;
+        if (pushedInventoryScale) {
+            poseStack.pushPose();
+            poseStack.scale(state.scale, state.scale, state.scale);
+        }
+        MmdRenderRouter.Result result;
+        try {
+            result = state instanceof AvatarRenderState playerState
+                    ? MmdRenderRouter.routePlayer(snapshot, playerState,
+                            poseStack, collector, packedLight, false)
+                    : MmdRenderRouter.route(snapshot, poseStack, packedLight, false);
+        } finally {
+            if (pushedInventoryScale) {
+                poseStack.popPose();
+            }
+        }
         if (result == MmdRenderRouter.Result.FALLTHROUGH) {
             return;
         }

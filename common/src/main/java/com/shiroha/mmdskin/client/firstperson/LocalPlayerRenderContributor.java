@@ -18,6 +18,7 @@ import com.shiroha.mmdskin.client.model.ModelRepository;
 import com.shiroha.mmdskin.compat.iris.IrisCompatibility;
 import com.shiroha.mmdskin.config.ConfigManager;
 import com.shiroha.mmdskin.config.ModelConfigManager;
+import com.shiroha.mmdskin.player.ragdoll.RagdollManager;
 import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -45,57 +46,49 @@ public final class LocalPlayerRenderContributor {
         this.session = Objects.requireNonNull(session, "session");
     }
 
+    /**
+     * 在 Camera.update 之前预先推进本帧模型并采样眼位骨骼，消除第一人称相机的 1 帧滞后。
+     */
+    public void syncEyeAnchorBeforeCamera(Minecraft minecraft, float partialTick,
+                                          float deltaTicks, long nextFrameId,
+                                          boolean compatibilityConflict) {
+        if (minecraft == null) {
+            return;
+        }
+        float deltaSeconds = (Float.isFinite(deltaTicks) && deltaTicks >= 0.0F)
+                ? Math.clamp(deltaTicks / 20.0F, 0.0F, 0.25F)
+                : 0.0F;
+        PreparedFrame preparedFrame = prepareAndUpdateModel(
+                minecraft, partialTick, nextFrameId, deltaSeconds, compatibilityConflict);
+        if (preparedFrame != null) {
+            preparedFrame.lease().close();
+        }
+    }
+
     public boolean contribute(Minecraft minecraft, Camera camera, float partialTick,
                               long frameId, float deltaSeconds, boolean compatibilityConflict,
                               PoseStack worldPose, SubmitNodeCollector buffers) {
-        LocalPlayer player = minecraft.player;
-        if (IrisCompatibility.isShadowPass()) {
-            return false;
-        }
-        if (player == null || compatibilityConflict || !MmdRenderPipelines.isReady()
-                || !session.shouldContribute(player)) {
-            session.reset();
+        PreparedFrame preparedFrame = prepareAndUpdateModel(
+                minecraft, partialTick, frameId, deltaSeconds, compatibilityConflict);
+        if (preparedFrame == null) {
             return false;
         }
 
-        LivingEntityRenderState state = extractState(minecraft, player, partialTick);
-        MmdRenderSnapshot extracted = state == null ? null : MmdSnapshotFactory.capture(
-                player, state, MmdRenderSnapshot.Context.FIRST_PERSON);
-        if (extracted == null || (!extracted.rendersBody() && !extracted.glowing())) {
-            session.reset();
-            return false;
-        }
-        ModelLease lease = models.acquire(extracted.modelKey()).orElse(null);
-        if (lease == null) {
-            session.reset();
-            return false;
-        }
-
+        ModelLease lease = preparedFrame.lease();
+        MmdModelInstance model = preparedFrame.model();
+        LivingEntityRenderState state = preparedFrame.state();
+        MmdRenderSnapshot animationSnapshot = preparedFrame.animationSnapshot();
         boolean queued = false;
         try {
-            MmdModelInstance model = lease.instance();
-            float configuredScale = ModelConfigManager.getLiveConfig(model.modelName()).modelScale;
-            FirstPersonSession.PreparedModel prepared = session.prepareModel(
-                    model, player, partialTick, configuredScale);
-            if (prepared.enteredVr()) {
-                MmdSkinRendererPlayerHelper.suppressDefaultAnimationState(model);
-            } else if (prepared.leftVr()) {
-                MmdSkinRendererPlayerHelper.resetModelAnimationState(player, model);
-            }
             double x = state.x - camera.position().x;
             double y = state.y - camera.position().y;
             double z = state.z - camera.position().z;
-            int packedLight = minecraft.getEntityRenderDispatcher().getPackedLightCoords(player, partialTick);
+            int packedLight = minecraft.getEntityRenderDispatcher().getPackedLightCoords(minecraft.player, partialTick);
             Matrix4f matrix = new Matrix4f()
                     .translation((float) x, (float) y, (float) z)
                     .rotateY((float) Math.toRadians(-state.bodyRot));
-            MmdRenderSnapshot animationSnapshot = prepared.vr()
-                    ? extracted.withAnimationIntent(MmdAnimationIntent.none())
-                    : extracted;
             MmdRenderSnapshot snapshot = animationSnapshot.withRenderTransform(
                     ModelTransform.from(matrix), packedLight);
-            frameUpdater.updateOnce(frameId, model, snapshot, deltaSeconds);
-            session.captureUpdatedEyeAnchor(model, player, partialTick);
             boolean transparent = snapshot.visibility() == MmdRenderSnapshot.Visibility.TRANSLUCENT;
             frameQueue.enqueue(new MmdDrawRequest(
                     model,
@@ -120,6 +113,63 @@ public final class LocalPlayerRenderContributor {
                 lease.close();
             }
         }
+    }
+
+    private PreparedFrame prepareAndUpdateModel(Minecraft minecraft, float partialTick,
+                                                long frameId, float deltaSeconds,
+                                                boolean compatibilityConflict) {
+        LocalPlayer player = minecraft.player;
+        if (IrisCompatibility.isShadowPass()) {
+            return null;
+        }
+        if (player == null || compatibilityConflict || !MmdRenderPipelines.isReady()
+                || RagdollManager.getInstance().shouldSuppressEntityRender(player)
+                || !session.shouldContribute(player)) {
+            session.reset();
+            return null;
+        }
+
+        LivingEntityRenderState state = extractState(minecraft, player, partialTick);
+        MmdRenderSnapshot extracted = state == null ? null : MmdSnapshotFactory.capture(
+                player, state, MmdRenderSnapshot.Context.FIRST_PERSON);
+        if (extracted == null || (!extracted.rendersBody() && !extracted.glowing())) {
+            session.reset();
+            return null;
+        }
+        ModelLease lease = models.acquire(extracted.modelKey()).orElse(null);
+        if (lease == null) {
+            session.reset();
+            return null;
+        }
+
+        boolean handedOff = false;
+        try {
+            MmdModelInstance model = lease.instance();
+            float configuredScale = ModelConfigManager.getLiveConfig(model.modelName()).modelScale;
+            FirstPersonSession.PreparedModel prepared = session.prepareModel(
+                    model, player, partialTick, configuredScale, frameId);
+            if (prepared.enteredVr()) {
+                MmdSkinRendererPlayerHelper.suppressDefaultAnimationState(model);
+            } else if (prepared.leftVr()) {
+                MmdSkinRendererPlayerHelper.resetModelAnimationState(player, model);
+            }
+            MmdRenderSnapshot animationSnapshot = prepared.vr()
+                    ? extracted.withAnimationIntent(MmdAnimationIntent.none())
+                    : extracted;
+            frameUpdater.updateOnce(frameId, model, animationSnapshot, deltaSeconds);
+            session.captureUpdatedEyeAnchor(model, player, partialTick);
+            PreparedFrame result = new PreparedFrame(lease, model, state, animationSnapshot);
+            handedOff = true;
+            return result;
+        } finally {
+            if (!handedOff) {
+                lease.close();
+            }
+        }
+    }
+
+    private record PreparedFrame(ModelLease lease, MmdModelInstance model,
+                                 LivingEntityRenderState state, MmdRenderSnapshot animationSnapshot) {
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})

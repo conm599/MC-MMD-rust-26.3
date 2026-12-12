@@ -7,6 +7,17 @@ use crate::model::{
 };
 use crate::skeleton::BoneManager;
 
+const VRM_TO_PMX_SCALE: f32 = 12.5;
+const VIRTUAL_LEAF_LENGTH_METERS: f32 = 0.07;
+
+fn sanitize_vec3(v: Vec3, fallback: Vec3) -> Vec3 {
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum TailSpace {
     World,
@@ -27,8 +38,14 @@ impl TailState {
         prev_tail_world: Vec3,
         bones: &BoneManager,
     ) -> Self {
-        let current_tail = to_tail_space(space, current_tail_world, bones);
-        let prev_tail = to_tail_space(space, prev_tail_world, bones);
+        let current_tail = sanitize_vec3(
+            to_tail_space(space, current_tail_world, bones),
+            Vec3::ZERO,
+        );
+        let prev_tail = sanitize_vec3(
+            to_tail_space(space, prev_tail_world, bones),
+            current_tail,
+        );
         Self {
             current_tail,
             prev_tail,
@@ -37,16 +54,29 @@ impl TailState {
     }
 
     fn current_world(self, bones: &BoneManager) -> Vec3 {
-        from_tail_space(self.space, self.current_tail, bones)
+        sanitize_vec3(
+            from_tail_space(self.space, self.current_tail, bones),
+            Vec3::ZERO,
+        )
     }
 
     fn prev_world(self, bones: &BoneManager) -> Vec3 {
-        from_tail_space(self.space, self.prev_tail, bones)
+        sanitize_vec3(
+            from_tail_space(self.space, self.prev_tail, bones),
+            Vec3::ZERO,
+        )
     }
 
     fn advance(&mut self, current_tail_world: Vec3, next_tail_world: Vec3, bones: &BoneManager) {
-        self.prev_tail = to_tail_space(self.space, current_tail_world, bones);
-        self.current_tail = to_tail_space(self.space, next_tail_world, bones);
+        if !current_tail_world.is_finite() || !next_tail_world.is_finite() {
+            return;
+        }
+        let prev = to_tail_space(self.space, current_tail_world, bones);
+        let next = to_tail_space(self.space, next_tail_world, bones);
+        if prev.is_finite() && next.is_finite() {
+            self.prev_tail = prev;
+            self.current_tail = next;
+        }
     }
 }
 
@@ -109,23 +139,42 @@ impl SpringBoneRuntime {
     }
 
     pub fn process(&mut self, bones: &mut BoneManager, delta_time: f32) {
-        if self.chains.is_empty() || delta_time <= 0.0 {
+        if self.chains.is_empty() || !delta_time.is_finite() || delta_time <= 0.0 {
             return;
         }
+        let delta_time = delta_time.clamp(0.0, 0.1);
 
         for chain in &mut self.chains {
             for joint in &mut chain.joints {
                 let Some(transform) = bones.get_bone(joint.bone_index) else {
                     continue;
                 };
-                let current_tail = joint.state.current_world(bones);
-                let prev_tail = joint.state.prev_world(bones);
                 let bone_position = transform.position();
+                if !bone_position.is_finite() {
+                    continue;
+                }
                 let parent_rotation = transform
                     .parent_id()
                     .and_then(|index| bones.get_bone(index))
                     .map(|parent| parent.rotation())
+                    .filter(|rot| rot.is_finite() && rot.length_squared() > 1e-8)
                     .unwrap_or(Quat::IDENTITY);
+                let rest_tail = bone_position
+                    + (parent_rotation * joint.init_local_rotation * joint.bone_axis)
+                        * joint.rest_length;
+
+                let current_tail_raw = joint.state.current_world(bones);
+                let prev_tail_raw = joint.state.prev_world(bones);
+                let current_tail = if current_tail_raw.is_finite() {
+                    current_tail_raw
+                } else {
+                    rest_tail
+                };
+                let prev_tail = if prev_tail_raw.is_finite() {
+                    prev_tail_raw
+                } else {
+                    current_tail
+                };
 
                 let mut next_tail = current_tail
                     + (current_tail - prev_tail) * (1.0 - joint.drag_force)
@@ -133,13 +182,15 @@ impl SpringBoneRuntime {
                         * (joint.stiffness * delta_time)
                     + joint.gravity_dir * (joint.gravity_power * delta_time);
 
-                let direction = (next_tail - bone_position).normalize_or_zero();
-                if direction.length_squared() <= 1e-6 {
-                    next_tail = bone_position
-                        + (parent_rotation * joint.init_local_rotation * joint.bone_axis)
-                            * joint.rest_length;
+                if !next_tail.is_finite() {
+                    next_tail = rest_tail;
                 } else {
-                    next_tail = bone_position + direction * joint.rest_length;
+                    let direction = (next_tail - bone_position).normalize_or_zero();
+                    if direction.length_squared() <= 1e-6 {
+                        next_tail = rest_tail;
+                    } else {
+                        next_tail = bone_position + direction * joint.rest_length;
+                    }
                 }
 
                 for &collider_index in &chain.collider_indices {
@@ -150,10 +201,14 @@ impl SpringBoneRuntime {
                         collide_tail(bones, collider, joint.hit_radius, next_tail)
                     {
                         let corrected_dir = (pushed_tail - bone_position).normalize_or_zero();
-                        if corrected_dir.length_squared() > 1e-6 {
+                        if corrected_dir.length_squared() > 1e-6 && corrected_dir.is_finite() {
                             next_tail = bone_position + corrected_dir * joint.rest_length;
                         }
                     }
+                }
+
+                if !next_tail.is_finite() {
+                    next_tail = rest_tail;
                 }
 
                 let world_rotation = world_rotation_from_tail(
@@ -163,10 +218,12 @@ impl SpringBoneRuntime {
                     joint.bone_axis,
                     next_tail,
                 );
-                bones.set_global_transform(
-                    joint.bone_index,
-                    Mat4::from_rotation_translation(world_rotation, bone_position),
-                );
+                if world_rotation.is_finite() {
+                    bones.set_global_transform(
+                        joint.bone_index,
+                        Mat4::from_rotation_translation(world_rotation, bone_position),
+                    );
+                }
                 joint.state.advance(current_tail, next_tail, bones);
             }
         }
@@ -231,25 +288,32 @@ fn resolve_joint(
 ) -> Option<SpringJointRuntime> {
     let bone = bones.get_bone(joint.node)?;
     let bone_transform = bone.global_transform();
+    if !bone_transform.is_finite() || bone_transform.determinant().abs() <= 1e-8 {
+        return None;
+    }
     let child_world_position = if let Some(next_joint) = next_joint {
         bones.get_bone(next_joint.node)?.position()
     } else {
         virtual_tail_world_position(bone, bones)?
     };
+    if !child_world_position.is_finite() {
+        return None;
+    }
 
     let local_child_position = bone_transform
         .inverse()
         .transform_point3(child_world_position);
     let rest_length = local_child_position.length();
-    if rest_length <= 1e-6 {
+    if !rest_length.is_finite() || rest_length <= 1e-6 {
         return None;
     }
 
-    let init_local_rotation = bone
-        .local_transform()
-        .to_scale_rotation_translation()
-        .1
-        .normalize();
+    let raw_rot = bone.local_transform().to_scale_rotation_translation().1;
+    let init_local_rotation = if raw_rot.is_finite() && raw_rot.length_squared() > 1e-8 {
+        raw_rot.normalize()
+    } else {
+        Quat::IDENTITY
+    };
     let state = TailState::new(space, child_world_position, child_world_position, bones);
 
     Some(SpringJointRuntime {
@@ -257,11 +321,27 @@ fn resolve_joint(
         bone_axis: local_child_position.normalize(),
         rest_length,
         init_local_rotation,
-        hit_radius: joint.hit_radius,
-        stiffness: joint.stiffness,
-        gravity_power: joint.gravity_power,
+        hit_radius: if joint.hit_radius.is_finite() && joint.hit_radius > 0.0 {
+            joint.hit_radius
+        } else {
+            0.0
+        },
+        stiffness: if joint.stiffness.is_finite() {
+            joint.stiffness
+        } else {
+            0.0
+        },
+        gravity_power: if joint.gravity_power.is_finite() {
+            joint.gravity_power
+        } else {
+            0.0
+        },
         gravity_dir: Vec3::from_array(joint.gravity_dir).normalize_or_zero(),
-        drag_force: joint.drag_force.clamp(0.0, 1.0),
+        drag_force: if joint.drag_force.is_finite() {
+            joint.drag_force.clamp(0.0, 1.0)
+        } else {
+            0.5
+        },
         state,
     })
 }
@@ -275,7 +355,7 @@ fn virtual_tail_world_position(bone: &crate::skeleton::Bone, bones: &BoneManager
     if direction.length_squared() <= 1e-6 {
         return None;
     }
-    Some(bone.position() + direction * 0.07)
+    Some(bone.position() + direction * (VIRTUAL_LEAF_LENGTH_METERS * VRM_TO_PMX_SCALE))
 }
 
 fn to_tail_space(space: TailSpace, world: Vec3, bones: &BoneManager) -> Vec3 {
@@ -283,7 +363,15 @@ fn to_tail_space(space: TailSpace, world: Vec3, bones: &BoneManager) -> Vec3 {
         TailSpace::World => world,
         TailSpace::Center(center_index) => bones
             .get_bone(center_index)
-            .map(|center| center.global_transform().inverse().transform_point3(world))
+            .and_then(|center| {
+                let m = center.global_transform();
+                if m.is_finite() && m.determinant().abs() > 1e-8 {
+                    let mapped = m.inverse().transform_point3(world);
+                    mapped.is_finite().then_some(mapped)
+                } else {
+                    None
+                }
+            })
             .unwrap_or(world),
     }
 }
@@ -294,6 +382,7 @@ fn from_tail_space(space: TailSpace, value: Vec3, bones: &BoneManager) -> Vec3 {
         TailSpace::Center(center_index) => bones
             .get_bone(center_index)
             .map(|center| center.global_transform().transform_point3(value))
+            .filter(|mapped| mapped.is_finite())
             .unwrap_or(value),
     }
 }
@@ -486,5 +575,41 @@ mod tests {
         assert_eq!(runtime.len(), 1);
         let bone = bones.get_bone(1).unwrap();
         assert!(bone.rotation().length_squared() > 0.0);
+    }
+
+    #[test]
+    fn virtual_tail_should_scale_leaf_length_by_vrm_to_pmx_scale() {
+        let bones = build_chain_bones();
+        let leaf = bones.get_bone(2).unwrap();
+        let tail = virtual_tail_world_position(leaf, &bones).expect("virtual tail");
+        assert!((tail.y - (2.0 + 0.07 * 12.5)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn process_should_ignore_nan_or_non_positive_delta_time() {
+        let mut bones = build_chain_bones();
+        let mut runtime = SpringBoneRuntime::new(
+            SpringBoneData {
+                springs: vec![SpringBoneSpring {
+                    joints: vec![SpringBoneJoint {
+                        node: 1,
+                        hit_radius: 0.0,
+                        stiffness: 1.0,
+                        gravity_power: 1.0,
+                        gravity_dir: [0.0, -1.0, 0.0],
+                        drag_force: 0.2,
+                    }],
+                    collider_groups: vec![],
+                    center: None,
+                }],
+                colliders: vec![],
+                collider_groups: vec![],
+            },
+            &bones,
+        );
+        runtime.process(&mut bones, f32::NAN);
+        runtime.process(&mut bones, -1.0);
+        runtime.process(&mut bones, 10.0);
+        assert!(bones.get_bone(1).unwrap().rotation().is_finite());
     }
 }

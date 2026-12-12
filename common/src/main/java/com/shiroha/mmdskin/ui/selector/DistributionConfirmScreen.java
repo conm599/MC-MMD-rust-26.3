@@ -320,6 +320,7 @@ public class DistributionConfirmScreen extends Screen {
             graphics.disableScissor();
             float max = maxScroll();
             if (max > 0.0f) {
+                graphics.nextStratum();
                 TranslucentTrayChrome.drawScrollbar(graphics, layout.listBox.x + layout.listBox.w - 3,
                         layout.listBox.y, layout.listBox.y + layout.listBox.h, animatedScroll, max);
             }
@@ -437,9 +438,14 @@ public class DistributionConfirmScreen extends Screen {
         int listY = headerY + HEADER_HEIGHT;
         int buttonY = panelY + panelHeight - BUTTON_HEIGHT - 4;
         // 详情 3 行 + 状态 1 行 + 勾选框 1 行（勾选框正好贴在按钮行上方，不重叠）
-        int detailY = buttonY - 48;
+        int detailY = buttonY - 51;
         int checkboxY = detailY + 40;
-        int listHeight = Math.max(30, checkboxY - listY - 6);
+        int listHeight = Math.max(0, detailY - listY - 6);
+        int checkboxLabelWidth = this.font != null
+                ? this.font.width(Component.translatable("gui.mmdskin.distribution.confirm.checkbox").getString())
+                : 0;
+        int checkboxHitWidth = Math.min(panelWidth - 12, CHECKBOX_SIZE + 4 + checkboxLabelWidth);
+        int checkboxHitHeight = Math.max(CHECKBOX_SIZE, this.font != null ? this.font.lineHeight : CHECKBOX_SIZE);
 
         int buttonWidth = (panelWidth - BUTTON_GAP * 3) / 2;
         layout = new Layout(
@@ -447,7 +453,7 @@ public class DistributionConfirmScreen extends Screen {
                 new UiRect(panelX + 6, headerY, panelWidth - 12, HEADER_HEIGHT - 4),
                 new UiRect(panelX + 4, listY, panelWidth - 8, listHeight),
                 new UiRect(panelX + 6, detailY, panelWidth - 12, 32 + STATUS_LINE_HEIGHT),
-                new UiRect(panelX + 6, checkboxY, CHECKBOX_SIZE, CHECKBOX_SIZE),
+                new UiRect(panelX + 6, checkboxY, checkboxHitWidth, checkboxHitHeight),
                 new UiRect(panelX + 6 + buttonWidth + BUTTON_GAP, buttonY, buttonWidth, BUTTON_HEIGHT),
                 new UiRect(panelX + 6, buttonY, buttonWidth, BUTTON_HEIGHT));
     }

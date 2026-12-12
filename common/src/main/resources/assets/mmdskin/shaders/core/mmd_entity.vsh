@@ -25,7 +25,7 @@ layout(location = 3) in vec3 Normal;
 #endif
 
 // MMD 自有 uniform 块：成员顺序必须与 MmdGpuDrawDevice 的 Std140Builder 写入顺序逐项一致，
-// std140 自然对齐后各成员偏移为 0/64/128/144/160/164/168/172/176/180/184/188/192/208/224，块大小 240 字节。
+// std140 自然对齐后各成员偏移为 0/64/128/144/160/164/168/172/176/180/184/188/192/196/200/208/224，块大小 240 字节。
 // 视图矩阵（原 vanilla DynamicTransforms 的 ModelViewMat）放在这里，
 // 这样 MMD 就完全不再占用 vanilla 动态变换槽位（那会撑爆 per-frame 槽位并触发原生崩溃）。
 layout(std140) uniform MmdUniforms {
@@ -42,6 +42,8 @@ layout(std140) uniform MmdUniforms {
     float MmdRimIntensity;
     float MmdSpecularPower;
     float MmdSpecularIntensity;
+    float MmdFogFactor;
+    float MmdMinAlpha;
     vec3 MmdOutlineColor;
     vec3 MmdToonShadowColor;
 };
@@ -64,20 +66,31 @@ layout(location = 5) out vec3 viewPosition;
 layout(location = 6) out vec3 viewLightDirection;
 layout(location = 7) out float outlineFade;
 
+vec3 safeNormalize(vec3 v) {
+    float lenSq = dot(v, v);
+    return lenSq > 1e-12 ? v * inversesqrt(lenSq) : vec3(0.0, 1.0, 0.0);
+}
+
 void main() {
     vec3 skinPosition = Position;
     vec3 skinNormal = Normal;
     vec4 lightColor = Color;
 #ifdef MMD_GPU_SKINNING
-    mat4 skinMatrix = BoneMatrices[UV1.x] * Color.r
-        + BoneMatrices[UV1.y] * Color.g
-        + BoneMatrices[UV2.x] * Color.b
-        + BoneMatrices[UV2.y] * Color.a;
+    float weightSum = Color.r + Color.g + Color.b + Color.a;
+    mat4 skinMatrix;
+    if (weightSum > 1e-6) {
+        skinMatrix = (BoneMatrices[UV1.x] * Color.r
+            + BoneMatrices[UV1.y] * Color.g
+            + BoneMatrices[UV2.x] * Color.b
+            + BoneMatrices[UV2.y] * Color.a) / weightSum;
+    } else {
+        skinMatrix = mat4(1.0);
+    }
     skinPosition = (skinMatrix * vec4(Position, 1.0)).xyz;
-    skinNormal = normalize(mat3(skinMatrix) * Normal);
+    skinNormal = safeNormalize(mat3(skinMatrix) * Normal);
     lightColor = vec4(1.0);
 #endif
-    vec3 transformedNormal = normalize(mat3(MmdModelMat) * skinNormal);
+    vec3 transformedNormal = safeNormalize(mat3(MmdModelMat) * skinNormal);
     vec4 modelPosition = MmdModelMat * vec4(skinPosition, 1.0);
     vec4 baseViewPosition = MmdViewMat * modelPosition;
     float viewDepth = length(baseViewPosition.xyz);
@@ -100,7 +113,8 @@ void main() {
         lightColor
     );
     texCoord0 = UV0;
-    viewNormal = normalize(mat3(MmdViewMat) * transformedNormal);
-    viewPosition = viewPos.xyz;
-    viewLightDirection = normalize(mat3(MmdViewMat) * vec3(1.0, 0.75, 0.0));
+    viewNormal = safeNormalize(mat3(MmdViewMat) * transformedNormal);
+    bool isGui = MmdFogFactor < 0.5;
+    viewPosition = isGui ? vec3(0.0, 0.0, -1.0) : viewPos.xyz;
+    viewLightDirection = safeNormalize(mat3(MmdViewMat) * (isGui ? Light0_Direction : vec3(1.0, 0.75, 0.0)));
 }

@@ -7,6 +7,7 @@ import java.util.Objects;
 
 public final class ModelAnimationController {
     private static final float TRANSITION_SECONDS = 0.25F;
+    private static final float ACTION_TRANSITION_SECONDS = 0.05F;
 
     private final AnimationRepository animations;
 
@@ -72,7 +73,8 @@ public final class ModelAnimationController {
         model.animationState().layerAnimationKeys[layer] = animationKey;
         model.animationState().stateLayers[layer] = null;
         model.setLayerLoop(layer, loop);
-        model.transitionAnimation(animationHandle, layer, TRANSITION_SECONDS);
+        float transitionSeconds = layer == 1 ? ACTION_TRANSITION_SECONDS : TRANSITION_SECONDS;
+        model.transitionAnimation(animationHandle, layer, transitionSeconds);
     }
 
     private record ResolvedAnimation(String key, long handle) {

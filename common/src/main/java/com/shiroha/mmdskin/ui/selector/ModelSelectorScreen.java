@@ -4,6 +4,7 @@ package com.shiroha.mmdskin.ui.selector;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.shiroha.mmdskin.distrib.ModelDistributionClient;
 import com.shiroha.mmdskin.ui.chrome.TranslucentTrayChrome;
+import com.shiroha.mmdskin.ui.network.PlayerModelSyncManager;
 import com.shiroha.mmdskin.ui.selector.application.ModelSelectionApplicationService;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -202,6 +203,7 @@ public class ModelSelectorScreen extends Screen {
             y += CARD_HEIGHT + CARD_GAP;
         }
         guiGraphics.disableScissor();
+        guiGraphics.nextStratum();
         TranslucentTrayChrome.drawScrollbar(guiGraphics, list.x + list.w - 3, list.y, list.y + list.h, animatedScroll, maxScroll());
     }
 
@@ -290,7 +292,14 @@ public class ModelSelectorScreen extends Screen {
         modelCards.addAll(SERVICE.loadModelCards());
         // "服务器分发"哨兵卡片由 syncDistributionEntry 统一维护，这里先把状态清掉
         distributionCount = -1;
-        currentModel = SERVICE.getCurrentModel();
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.player != null) {
+            String effective = PlayerModelSyncManager.getPlayerModel(
+                    minecraft.player.getUUID(), minecraft.player.getName().getString(), true);
+            currentModel = (effective != null && !effective.isEmpty()) ? effective : SERVICE.getCurrentModel();
+        } else {
+            currentModel = SERVICE.getCurrentModel();
+        }
     }
 
     /** 找哨兵卡片在列表里的下标；没有则返回 -1。 */

@@ -7,14 +7,11 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetFirstPe
     model: jlong,
     enabled: jboolean,
 ) {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let mut model = model_arc.lock().unwrap();
-        model.set_first_person_mode(enabled != 0);
-    }
+    with_model_or("SetFirstPersonMode", model, (), |m| {
+        m.set_first_person_mode(enabled != 0);
+        Ok(())
+    });
 }
-
-// 获取第一人称模式是否启用
 
 // 第一人称诊断信息（供 Java 侧写日志排查，不影响渲染）
 #[no_mangle]
@@ -23,46 +20,52 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetFirstPe
     _class: JClass,
     model: jlong,
 ) -> jstring {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let mut model = model_arc.lock().unwrap();
-        let info = model.first_person_debug_info();
-        if let Ok(s) = env.new_string(&info) {
-            return s.into_raw();
-        }
-    }
-    env.new_string("no-model")
-        .map(|s| s.into_raw())
-        .unwrap_or(ptr::null_mut())
+    bridge_or("GetFirstPersonInfo", ptr::null_mut(), || {
+        let info = catch_bridge(|| {
+            let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+            let mut m = model_arc.lock()?;
+            Ok(m.first_person_debug_info())
+        })
+        .unwrap_or_else(|_| "no-model".to_string());
+        Ok(jstring_from_str(&env, &info))
+    })
 }
-
-// 获取头部骨骼的静态 Y 坐标（模型局部空间，用于相机高度计算）
 
 // 获取眼睛骨骼的当前动画位置（模型局部空间）
 // 每帧调用，返回经过动画/物理更新后的实时 [x, y, z]
-// 如果传入的 out 数组长度 < 3 则不写入
+// 如果传入的 out 数组为 null 或长度 < 3 则不写入
 #[no_mangle]
 #[allow(unused_mut)]
 pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetEyeBonePosition(
     mut env: JNIEnv,
     _class: JClass,
     model: jlong,
-    out: jni::objects::JFloatArray,
+    out: JFloatArray,
 ) {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let mut model = model_arc.lock().unwrap();
-        let pos = model.get_eye_bone_animated_position();
+    bridge_or("GetEyeBonePosition", (), || {
+        if out.is_null() {
+            return Ok(());
+        }
+        let len = env.get_array_length(&out).map_err(|error| {
+            clear_pending_jni_exception(&env);
+            BridgeError::InvalidData(format!("GetEyeBonePosition: get_array_length failed: {error}"))
+        })?;
+        if len < 3 {
+            return Ok(());
+        }
+        let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+        let mut m = model_arc.lock()?;
+        let pos = m.get_eye_bone_animated_position();
         let buf: [f32; 3] = [pos.x, pos.y, pos.z];
-        let _ = env.set_float_array_region(&out, 0, &buf);
-    }
+        env.set_float_array_region(&out, 0, &buf).map_err(|error| {
+            clear_pending_jni_exception(&env);
+            BridgeError::InvalidData(format!(
+                "GetEyeBonePosition: set_float_array_region failed: {error}"
+            ))
+        })
+    });
 }
 
-// ============================================================================
-// 批量子网格元数据（G3 优化）
-// ============================================================================
-
-// 批量获取所有子网格的渲染元数据，消除 Java 侧逐子网格 JNI 调用
 // 获取所有骨骼名称（JSON 数组格式）
 #[no_mangle]
 pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetBoneNames(
@@ -70,24 +73,22 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetBoneNam
     _class: JClass,
     model: jlong,
 ) -> jstring {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let model = model_arc.lock().unwrap();
-        let bone_count = model.bone_manager.bone_count();
-        let mut names = Vec::with_capacity(bone_count);
-        for i in 0..bone_count {
-            if let Some(bone) = model.bone_manager.get_bone(i) {
-                names.push(format!("\"{}\"", bone.name.replace('"', "\\\"")));
+    bridge_or("GetBoneNames", ptr::null_mut(), || {
+        let json = catch_bridge(|| {
+            let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+            let m = model_arc.lock()?;
+            let bone_count = m.bone_manager.bone_count();
+            let mut names = Vec::with_capacity(bone_count);
+            for i in 0..bone_count {
+                if let Some(bone) = m.bone_manager.get_bone(i) {
+                    names.push(format!("\"{}\"", bone.name.replace('"', "\\\"")));
+                }
             }
-        }
-        let json = format!("[{}]", names.join(","));
-        if let Ok(s) = env.new_string(&json) {
-            return s.into_raw();
-        }
-    }
-    env.new_string("[]")
-        .map(|s| s.into_raw())
-        .unwrap_or(ptr::null_mut())
+            Ok(format!("[{}]", names.join(",")))
+        })
+        .unwrap_or_else(|_| "[]".to_string());
+        Ok(jstring_from_str(&env, &json))
+    })
 }
 
 // 复制所有骨骼的实时世界位置到 ByteBuffer
@@ -99,42 +100,35 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_CopyBonePo
     model: jlong,
     buffer: JByteBuffer,
 ) -> jint {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let model = model_arc.lock().unwrap();
-        let bone_count = model.bone_manager.bone_count();
+    with_model_or("CopyBonePositionsToBuffer", model, 0, |m| {
+        let bone_count = m.bone_manager.bone_count();
         if bone_count == 0 {
-            return 0;
+            return Ok(0);
         }
 
-        let byte_size = bone_count * 12; // 3 floats * 4 bytes
-        let dst = match env.get_direct_buffer_address(&buffer) {
-            Ok(p) => p,
-            Err(_) => return 0,
-        };
-        let capacity = env.get_direct_buffer_capacity(&buffer).unwrap_or(0);
-        if byte_size > capacity {
-            log::error!(
-                "CopyBonePositionsToBuffer: 需要 {} 字节, 容量 {}",
-                byte_size,
-                capacity
-            );
-            return 0;
-        }
+        let bone_count_jint =
+            jint::try_from(bone_count).map_err(|_| BridgeError::SizeOverflow)?;
+        let float_count = bone_count
+            .checked_mul(3)
+            .ok_or(BridgeError::SizeOverflow)?;
+        let byte_size = float_count
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or(BridgeError::SizeOverflow)?;
+        let dst = direct_buffer_mut(&env, &buffer, byte_size, align_of::<f32>())?;
 
-        // 逐骨骼写入位置
-        let dst_floats = unsafe { std::slice::from_raw_parts_mut(dst as *mut f32, bone_count * 3) };
+        // SAFETY: `direct_buffer_mut` validated non-null, byte_size capacity, and f32 alignment.
+        let dst_floats =
+            unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut f32, float_count) };
         for i in 0..bone_count {
-            if let Some(bone) = model.bone_manager.get_bone(i) {
+            if let Some(bone) = m.bone_manager.get_bone(i) {
                 let pos = bone.position();
                 dst_floats[i * 3] = pos.x;
                 dst_floats[i * 3 + 1] = pos.y;
                 dst_floats[i * 3 + 2] = pos.z;
             }
         }
-        return bone_count as jint;
-    }
-    0
+        Ok(bone_count_jint)
+    })
 }
 
 // 复制实时 UV 数据到 ByteBuffer（经过 UV Morph 变形后）
@@ -146,37 +140,26 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_CopyRealti
     model: jlong,
     buffer: JByteBuffer,
 ) -> jint {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let model = model_arc.lock().unwrap();
-        let uv_raw = &model.update_uvs_raw;
+    with_model_or("CopyRealtimeUVsToBuffer", model, 0, |m| {
+        let uv_raw = &m.update_uvs_raw;
         if uv_raw.is_empty() {
-            return 0;
+            return Ok(0);
         }
 
-        let vertex_count = uv_raw.len() / 2;
-        let byte_size = uv_raw.len() * 4; // f32 = 4 bytes
-        let dst = match env.get_direct_buffer_address(&buffer) {
-            Ok(p) => p,
-            Err(_) => return 0,
-        };
-        let capacity = env.get_direct_buffer_capacity(&buffer).unwrap_or(0);
-        if byte_size > capacity {
-            log::error!(
-                "CopyRealtimeUVsToBuffer: 需要 {} 字节, 容量 {}",
-                byte_size,
-                capacity
-            );
-            return 0;
-        }
+        let vertex_count = jint::try_from(uv_raw.len() / 2)
+            .map_err(|_| BridgeError::SizeOverflow)?;
+        let byte_size = uv_raw
+            .len()
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or(BridgeError::SizeOverflow)?;
+        let dst = direct_buffer_mut(&env, &buffer, byte_size, 1)?;
 
+        // SAFETY: `uv_raw` is valid for `byte_size` bytes and does not overlap with `dst`.
         unsafe {
-            let src = uv_raw.as_ptr() as *const u8;
-            ptr::copy_nonoverlapping(src, dst, byte_size);
+            ptr::copy_nonoverlapping(uv_raw.as_ptr() as *const u8, dst.as_mut_ptr(), byte_size);
         }
-        return vertex_count as jint;
-    }
-    0
+        Ok(vertex_count)
+    })
 }
 
 // ============================================================================
@@ -190,17 +173,7 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetModelMe
     _class: JClass,
     model: jlong,
 ) -> jlong {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let m = model_arc.lock().unwrap();
-        m.memory_usage() as jlong
-    } else {
-        0
-    }
+    with_model_or("GetModelMemoryUsage", model, 0, |m| {
+        Ok(m.memory_usage() as jlong)
+    })
 }
-
-// ============================================================================
-// VR 联动
-// ============================================================================
-
-// 批量设置 VR 追踪数据（3 追踪点 × 7 float = 21）

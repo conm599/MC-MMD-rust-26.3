@@ -913,8 +913,10 @@ public final class RagdollManager {
         deathCamObserve = !deathCamObserve;
         if (deathCamObserve) {
             deathCamYaw = minecraft.player != null ? minecraft.player.getYHeadRot() : deathCamYaw;
-            minecraft.mouseHandler.releaseMouse();
-        } else {
+            if (minecraft.mouseHandler != null) {
+                minecraft.mouseHandler.releaseMouse();
+            }
+        } else if (minecraft.mouseHandler != null && minecraft.gui.screen() == null) {
             minecraft.mouseHandler.grabMouse();
         }
     }

@@ -23,6 +23,11 @@ public final class InventoryRenderSession implements AutoCloseable {
         depth++;
     }
 
+    public Scope openScope() {
+        begin();
+        return new Scope();
+    }
+
     public boolean active() {
         return depth > 0;
     }
@@ -40,7 +45,22 @@ public final class InventoryRenderSession implements AutoCloseable {
         }
         depth--;
         if (depth == 0) {
-            queue.flush(drawDevice);
+            try {
+                queue.flush(drawDevice);
+            } catch (RuntimeException | Error exception) {
+                queue.clear();
+                throw exception;
+            }
+        }
+    }
+
+    public void abortScope() {
+        if (depth == 0) {
+            return;
+        }
+        depth--;
+        if (depth == 0) {
+            queue.clear();
         }
     }
 
@@ -52,5 +72,26 @@ public final class InventoryRenderSession implements AutoCloseable {
     @Override
     public void close() {
         abort();
+    }
+
+    public final class Scope implements AutoCloseable {
+        private boolean closed;
+
+        public void finishScope() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            finish();
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            abortScope();
+        }
     }
 }

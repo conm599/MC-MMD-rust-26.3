@@ -89,17 +89,37 @@ public final class PlayerModelOverrideRegistry {
 
     /** 取消某个玩家的本地覆盖。 */
     public static void removeOverride(String playerName) {
+        removeOverride(playerName, null);
+    }
+
+    /** 按玩家名或 UUID 取消本地覆盖（用于账号改名或本地玩家主动切换模型时彻底解除固定）。 */
+    public static void removeOverride(String playerName, UUID uuid) {
         ensureLoaded();
+        boolean removed = false;
         String key = PlayerModelOverride.normalizeName(playerName);
-        PlayerModelOverride previous = overrides.remove(key);
-        if (previous == null) {
-            return;
+        if (!key.isEmpty()) {
+            PlayerModelOverride previous = overrides.remove(key);
+            if (previous != null) {
+                if (previous.uuid() != null) {
+                    keyByUuid.remove(previous.uuid(), key);
+                }
+                logger.info("取消本地指定模型: {}", previous.name());
+                removed = true;
+            }
         }
-        if (previous.uuid() != null) {
-            keyByUuid.remove(previous.uuid());
+        if (uuid != null) {
+            String mappedKey = keyByUuid.remove(uuid);
+            if (mappedKey != null) {
+                PlayerModelOverride byUuid = overrides.remove(mappedKey);
+                if (byUuid != null) {
+                    logger.info("按 UUID 取消本地指定模型: {} ({})", byUuid.name(), uuid);
+                    removed = true;
+                }
+            }
         }
-        logger.info("取消本地指定模型: {}", previous.name());
-        save();
+        if (removed) {
+            save();
+        }
     }
 
     /**

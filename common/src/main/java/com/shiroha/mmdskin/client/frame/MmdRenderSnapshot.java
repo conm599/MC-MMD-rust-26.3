@@ -53,6 +53,14 @@ public record MmdRenderSnapshot(
                 glowing, packedLight, cameraDistanceSquared, context);
     }
 
+    public MmdRenderSnapshot withPose(MmdEntityPose updatedPose) {
+        if (pose.equals(updatedPose)) {
+            return this;
+        }
+        return new MmdRenderSnapshot(entityId, modelKey, updatedPose, animationIntent, motion, transform, visibility,
+                glowing, packedLight, cameraDistanceSquared, context);
+    }
+
     public enum Visibility {
         OPAQUE,
         TRANSLUCENT,

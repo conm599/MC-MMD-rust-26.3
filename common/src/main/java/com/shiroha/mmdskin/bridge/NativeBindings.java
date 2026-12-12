@@ -74,6 +74,8 @@ final class NativeBindings {
                                         boolean jointsEnabled, boolean kinematicFilter,
                                         boolean debugLog);
 
+    static native void SetPhysicsArmAvoidanceEnabled(boolean enabled);
+
     static native boolean RagdollEnable(long modelHandle, float[] params);
 
     static native void RagdollSetFrozen(long modelHandle, boolean frozen);

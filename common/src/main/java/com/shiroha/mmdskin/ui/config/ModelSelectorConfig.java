@@ -138,7 +138,7 @@ public class ModelSelectorConfig {
         }
 
         data.playerModels.put(playerName, modelName);
-        save();
+        saveInternal(true);
 
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
         if (mc.player != null && mc.player.getName().getString().equals(playerName)) {
@@ -148,7 +148,7 @@ public class ModelSelectorConfig {
 
     public void removePlayerModel(String playerName) {
         if (data.playerModels.remove(playerName) != null) {
-            save();
+            saveInternal(true);
         }
     }
 
@@ -172,7 +172,7 @@ public class ModelSelectorConfig {
         } else {
             data.quickModelSlots.put(key, modelName);
         }
-        save();
+        saveInternal(true);
     }
 
     public int getQuickSlotForModel(String modelName) {

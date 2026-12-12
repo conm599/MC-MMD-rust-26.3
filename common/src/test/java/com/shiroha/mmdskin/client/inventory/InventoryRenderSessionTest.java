@@ -53,6 +53,45 @@ class InventoryRenderSessionTest {
         assertEquals(1, releases.get());
     }
 
+    @Test
+    void shouldCleanUpDepthAndLeasesWhenScopeClosesOnException() {
+        AtomicInteger draws = new AtomicInteger();
+        AtomicInteger releases = new AtomicInteger();
+        InventoryRenderSession session = new InventoryRenderSession(
+                requests -> draws.addAndGet(requests.size()));
+
+        try (InventoryRenderSession.Scope outer = session.openScope()) {
+            try (InventoryRenderSession.Scope inner = session.openScope()) {
+                session.enqueue(request(), releases::incrementAndGet);
+                assertTrue(session.active());
+            }
+            assertTrue(session.active());
+            assertEquals(0, releases.get());
+        }
+
+        assertFalse(session.active());
+        assertEquals(0, draws.get());
+        assertEquals(1, releases.get());
+    }
+
+    @Test
+    void shouldFlushWhenScopeFinishesNormallyAndIgnoreTrailingClose() {
+        AtomicInteger draws = new AtomicInteger();
+        AtomicInteger releases = new AtomicInteger();
+        InventoryRenderSession session = new InventoryRenderSession(
+                requests -> draws.addAndGet(requests.size()));
+
+        try (InventoryRenderSession.Scope scope = session.openScope()) {
+            session.enqueue(request(), releases::incrementAndGet);
+            scope.finishScope();
+            assertFalse(session.active());
+        }
+
+        assertFalse(session.active());
+        assertEquals(1, draws.get());
+        assertEquals(1, releases.get());
+    }
+
     private static MmdDrawRequest request() {
         return new MmdDrawRequest(new TestModel(), MmdFrameUpdaterTest.snapshot(0.0D),
                 PipelineVariant.OPAQUE, false);

@@ -81,8 +81,8 @@ public abstract class MouseHandlerMixin {
         MMDCameraController controller = MMDCameraController.getInstance();
         if (!controller.shouldBlockInput()) return;
 
-        // 旧版拦的是 GLFW button == 1（右键），对应 26.3 的 button() == 3。
-        if (action == 1 && button.button() == 3 && controller.isPlaying()) {
+        // 舞台播放期间按右键切换鼠标捕获
+        if (action == 1 && button.button() == InputConstants.MOUSE_BUTTON_RIGHT && controller.isPlaying()) {
             controller.toggleMouseGrab();
         }
         ci.cancel();
@@ -123,7 +123,7 @@ public abstract class MouseHandlerMixin {
     }
 
     @Inject(method = "turnPlayer", at = @At("HEAD"), cancellable = true)
-    private void onStageTurnPlayer(CallbackInfo ci) {
+    private void onStageTurnPlayer(double partialTick, CallbackInfo ci) {
         if (MMDCameraController.getInstance().shouldBlockInput()) {
             this.accumulatedDX = 0.0;
             this.accumulatedDY = 0.0;

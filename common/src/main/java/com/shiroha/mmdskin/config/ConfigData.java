@@ -74,12 +74,16 @@ public class ConfigData {
     public boolean physicsJointsEnabled = true;
     public boolean physicsKinematicFilter = true;
     public boolean physicsDebugLog = false;
+    /** 手臂自动避让（默认关闭：防止手臂/手掌穿入躯干或裙摆刚体）。 */
+    public boolean physicsArmAvoidanceEnabled = false;
     public int maxPhysicsModelsPerFrame = 10;
     public float physicsLodMaxDistance = 24.0f;
 
     public boolean firstPersonModelEnabled = false;
     public float firstPersonCameraForwardOffset = 0.0f;
     public float firstPersonCameraVerticalOffset = 0.0f;
+    /** 是否根据模型身高/臂长缩放第一人称与服务端交互距离（默认关闭，保持原版史蒂夫触及距离）。 */
+    public boolean modelHeightArmReachEnabled = false;
 
     public boolean ragdollEnabled = true;
     public String corpseKeepMode = "NEARBY";
@@ -267,6 +271,10 @@ public class ConfigData {
         }
         if (!root.has("autoDownloadRadius")) {
             root.addProperty("autoDownloadRadius", 48);
+            changed = true;
+        }
+        if (!root.has("modelHeightArmReachEnabled")) {
+            root.addProperty("modelHeightArmReachEnabled", false);
             changed = true;
         }
         changed |= root.remove("gpuMorphEnabled") != null;

@@ -7,6 +7,7 @@ import com.shiroha.mmdskin.client.frame.MmdRenderSnapshot;
 import com.shiroha.mmdskin.client.frame.ModelTransform;
 import com.shiroha.mmdskin.client.gpu.MmdRenderPipelines;
 import com.shiroha.mmdskin.client.model.MmdModelInstance;
+import com.shiroha.mmdskin.client.model.ModelKey;
 import com.shiroha.mmdskin.compat.iris.IrisCompatibility;
 import com.shiroha.mmdskin.config.ConfigManager;
 import com.shiroha.mmdskin.player.ragdoll.RagdollManager;
@@ -46,19 +47,27 @@ public final class MmdRenderRouter {
         }
 
         MmdClientRenderRuntime runtime = MmdClientRenderRuntime.current();
+        boolean isInventory = runtime.inventory().active()
+                || extractedSnapshot.context() == MmdRenderSnapshot.Context.INVENTORY;
+        // 物品栏预览直接复用 ENTITY 实例，避免额外加载一套 native 模型、Bullet3 物理世界与 GPU 缓冲，
+        // 也消除首次打开背包时因异步加载导致的 Steve 闪烁。
+        ModelKey targetKey = isInventory
+                ? extractedSnapshot.modelKey().withUsage(ModelKey.Usage.ENTITY)
+                : extractedSnapshot.modelKey();
         // 加载前距离闸门：太远、而且还没加载的模型直接不加载。
         // 不 acquire 就不会触发 PMX 解析 + 独立 Bullet 物理世界 + 4 个 GPU buffer——
         // "模型一多就严重卡顿"的根因就在这里（每个实体一份完整 native 模型）。
         // 只挡"还没加载"的：已经加载的继续正常渲染，走近时不会闪回原版皮肤。
-        if (!runtime.models().isLoaded(extractedSnapshot.modelKey())
+        if (!isInventory
+                && !runtime.models().isLoaded(targetKey)
                 && exceedsModelLoadDistance(extractedSnapshot.cameraDistanceSquared())) {
             return Result.FALLTHROUGH;
         }
-        var lease = runtime.acquire(extractedSnapshot.modelKey()).orElse(null);
+        var lease = runtime.acquire(targetKey).orElse(null);
         if (lease == null) {
             return Result.FALLTHROUGH;
         }
-        if (runtime.firstPerson().defersWorldRoute(extractedSnapshot.entityId())) {
+        if (!isInventory && runtime.firstPerson().defersWorldRoute(extractedSnapshot.entityId())) {
             lease.close();
             return Result.DEFERRED_LOCAL;
         }
@@ -69,12 +78,17 @@ public final class MmdRenderRouter {
                     .rotateY((float) Math.toRadians(-extractedSnapshot.pose().bodyYaw()));
             MmdRenderSnapshot snapshot = extractedSnapshot.withRenderTransform(
                     ModelTransform.from(modelMatrix), packedLight);
-            // 物理 LOD：远处模型关掉 MMD 物理（发饰/裙摆的次级运动），回到范围内再打开。
-            // 引擎已有 per-model 开关（SetPhysicsEnabled），不需要改 Rust。
-            applyPhysicsLod(model, snapshot.cameraDistanceSquared());
+            if (isInventory && snapshot.context() != MmdRenderSnapshot.Context.INVENTORY) {
+                snapshot = snapshot.withContext(MmdRenderSnapshot.Context.INVENTORY);
+            }
+            // 物理 LOD：仅世界路径生效，物品栏不覆盖世界实体的物理 LOD 状态。
+            if (!isInventory) {
+                applyPhysicsLod(model, snapshot.cameraDistanceSquared());
+            }
             // 动画 LOD 只在世界上下文开启：物品栏预览是近距离特写，
             // 按世界相机距离降频会让预览看起来一顿一顿的。
-            boolean animationLod = extractedSnapshot.context() == MmdRenderSnapshot.Context.WORLD;
+            boolean animationLod = !isInventory
+                    && snapshot.context() == MmdRenderSnapshot.Context.WORLD;
             runtime.frameUpdater().updateOnce(
                     runtime.frameId(), model, snapshot, runtime.frameDeltaSeconds(), animationLod);
             PipelineVariant pipeline = choosePipeline(snapshot);

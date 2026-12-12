@@ -229,6 +229,67 @@ class ModelDistributionTest {
                 "原来的模型内容必须还在");
     }
 
+    @Test
+    void shouldKeepSecondQueuedModelAfterFirstCompletes() throws IOException {
+        Path entityPlayer = gameDir.resolve("3d-skin").resolve("EntityPlayer");
+        Path dirA = entityPlayer.resolve("ModelA");
+        Path dirB = entityPlayer.resolve("ModelB");
+        Files.createDirectories(dirA);
+        Files.createDirectories(dirB);
+        Files.write(dirA.resolve("a.pmx"), new byte[]{1, 2});
+        Files.write(dirB.resolve("b.pmx"), new byte[]{3, 4, 5});
+
+        ModelDistributionConfig config = ModelDistributionConfig.get();
+        config.acknowledged = true;
+        config.enabled = true;
+        config.rateLimitKbPerSec = 0;
+        config.globalRateLimitKbPerSec = 0;
+        config.models.clear();
+        ModelDistributionConfig.ModelEntry entryA = new ModelDistributionConfig.ModelEntry();
+        entryA.distributable = true;
+        ModelDistributionConfig.ModelEntry entryB = new ModelDistributionConfig.ModelEntry();
+        entryB.distributable = true;
+        config.models.put("ModelA", entryA);
+        config.models.put("ModelB", entryB);
+
+        java.util.List<String> completed = new java.util.ArrayList<>();
+        ModelDistributionService.setSender(new ModelDistributionService.Sender() {
+            @Override public void sendManifest(Object handle, byte[] payload) {}
+            @Override public void sendOffer(Object handle, byte[] payload) {}
+            @Override public void sendChunk(Object handle, byte[] payload) {}
+            @Override public void sendComplete(Object handle, String modelName) {
+                completed.add(modelName);
+            }
+        });
+
+        java.util.UUID playerId = java.util.UUID.randomUUID();
+        Object dummyHandle = new Object();
+        try {
+            ModelDistributionManifest emptyHead = new ModelDistributionManifest();
+            emptyHead.modelName = "ModelA";
+            ModelDistributionManifest.FileEntry missing = new ModelDistributionManifest.FileEntry();
+            missing.path = "missing.pmx";
+            missing.size = 10L;
+            missing.md5 = "0123456789abcdef0123456789abcdef";
+            emptyHead.files.add(missing);
+
+            ModelDistributionManifest second = ModelDistributionService.buildManifest("ModelB");
+            assertNotNull(second);
+
+            ModelDistributionService.enqueuePreparedModel(dummyHandle, playerId, emptyHead, "");
+            ModelDistributionService.enqueuePreparedModel(dummyHandle, playerId, second, "");
+
+            ModelDistributionService.tickServer();
+            ModelDistributionService.tickServer();
+            ModelDistributionService.tickServer();
+
+            assertEquals(java.util.List.of("ModelA", "ModelB"), completed);
+        } finally {
+            ModelDistributionService.onPlayerLeave(playerId);
+            ModelDistributionService.setSender(null);
+        }
+    }
+
     // ========================================================================
     // 工具
     // ========================================================================
