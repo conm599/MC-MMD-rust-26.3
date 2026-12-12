@@ -178,11 +178,17 @@ public class ModelAnimationScreen extends Screen {
     private void clearAll() {
         editMapping.clear();
         expandedSlot = -1;
+        updateMaxScroll();
     }
 
     private void refresh() {
         scanAvailableVmds();
         expandedSlot = -1;
+        updateMaxScroll();
+    }
+
+    @Override
+    public void extractBackground(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
     }
 
     @Override
@@ -277,6 +283,7 @@ public class ModelAnimationScreen extends Screen {
         if (maxScroll <= 0) {
             return;
         }
+        guiGraphics.nextStratum();
         TranslucentTrayChrome.drawScrollbar(guiGraphics, panelX + PANEL_WIDTH - 4, listTop, listBottom, scrollOffset, maxScroll);
     }
 
@@ -284,7 +291,8 @@ public class ModelAnimationScreen extends Screen {
         int centerX = panelX + PANEL_WIDTH / 2;
         int statsY = panelY + panelH - 10;
         long mappedCount = editMapping.values().stream().filter(value -> value != null && !value.isEmpty()).count();
-        String stats = mappedCount + " / " + slots.size() + " 路 VMD: " + availableVmds.size();
+        String stats = Component.translatable("gui.mmdskin.model_anim.stats",
+                mappedCount, slots.size(), availableVmds.size()).getString();
         guiGraphics.centeredText(this.font, stats, centerX, statsY, COLOR_TEXT_DIM);
     }
 

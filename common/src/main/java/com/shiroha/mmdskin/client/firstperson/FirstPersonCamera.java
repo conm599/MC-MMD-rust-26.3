@@ -53,9 +53,13 @@ public final class FirstPersonCamera {
             return Optional.empty();
         }
         Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.options.getCameraType() == CameraType.FIRST_PERSON
-                && camera.isInitialized() && camera.entity() == entity) {
-            return Optional.of(camera.position());
+        if (minecraft.options.getCameraType() == CameraType.FIRST_PERSON) {
+            if (!session.vrEyePassActive()) {
+                return resolve(entity, partialTick, false).map(CameraPose::position);
+            }
+            if (camera != null && camera.isInitialized() && camera.entity() == entity) {
+                return Optional.of(camera.position());
+            }
         }
         if (session.vrEyePassActive()) {
             return Optional.of(resolveVrEyePosition(entity, partialTick));
@@ -67,10 +71,22 @@ public final class FirstPersonCamera {
         Minecraft minecraft = Minecraft.getInstance();
         if (!isLocalCameraEntity(entity) || !session.eyeCameraActive()
                 || minecraft.options.getCameraType() != CameraType.FIRST_PERSON
-                || !camera.isInitialized() || camera.entity() != entity) {
+                || camera == null || !camera.isInitialized() || camera.entity() != entity) {
             return Optional.empty();
         }
         return Optional.of(viewVector(camera.yRot(), camera.xRot()));
+    }
+
+    public Optional<Vec3> resolveViewVector(Entity entity, float partialTick, Camera camera) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (!isLocalCameraEntity(entity) || !session.eyeCameraActive()
+                || minecraft.options.getCameraType() != CameraType.FIRST_PERSON) {
+            return Optional.empty();
+        }
+        if (!session.vrEyePassActive() && session.eyeBoneValid()) {
+            return Optional.of(viewVector(entity.getViewYRot(partialTick), entity.getViewXRot(partialTick)));
+        }
+        return resolveViewVector(entity, camera);
     }
 
     public boolean shouldValidateVanillaReach(LivingEntity entity) {

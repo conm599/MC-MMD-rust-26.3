@@ -22,6 +22,18 @@ public record MmdEntityPose(
         pose = Objects.requireNonNull(pose, "pose");
     }
 
+    public MmdEntityPose withOrientation(float newBodyYaw, float newHeadYaw, float newPitch) {
+        if (Float.compare(bodyYaw, newBodyYaw) == 0
+                && Float.compare(headYaw, newHeadYaw) == 0
+                && Float.compare(pitch, newPitch) == 0) {
+            return this;
+        }
+        return new MmdEntityPose(
+                newBodyYaw, newHeadYaw, newPitch,
+                ageInTicks, walkPosition, walkSpeed, deathTime,
+                baby, inWater, autoSpinAttack, pose);
+    }
+
     public static MmdEntityPose standing() {
         return new MmdEntityPose(0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F,
                 false, false, false, Pose.STANDING);

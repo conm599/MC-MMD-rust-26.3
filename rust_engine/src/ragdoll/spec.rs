@@ -433,7 +433,10 @@ pub fn build_spec(
             }
         }
     } else {
-        front = side.cross(up).normalize();
+        let c = side.cross(up);
+        if c.length_squared() > 1e-8 {
+            front = c.normalize();
+        }
     }
 
     let mut out: Vec<Option<BodySpec>> = Vec::with_capacity(BODY_COUNT);
@@ -524,12 +527,18 @@ pub fn build_spec(
                     if v.length_squared() > 1e-8 {
                         v.normalize()
                     } else {
-                        // front 与骨轴平行（罕见）：用 side 兜底
+                        // front 与骨轴平行（罕见）：用 side 或任意正交轴兜底
                         let v2 = side - bone_axis * side.dot(bone_axis);
                         if v2.length_squared() > 1e-8 {
                             v2.normalize()
                         } else {
-                            Vec3::Y
+                            let fallback = if bone_axis.y.abs() < 0.9 {
+                                Vec3::Y
+                            } else {
+                                Vec3::X
+                            };
+                            (fallback - bone_axis * fallback.dot(bone_axis))
+                                .normalize_or_zero()
                         }
                     }
                 };
@@ -549,9 +558,29 @@ pub fn build_spec(
                     _ => 1.0,
                 };
                 let y_axis = front_perp * y_sign;
-                let x_axis = y_axis.cross(bone_axis).normalize();
-                let z_axis = x_axis.cross(y_axis).normalize();
-                let frame_rot = Quat::from_mat3(&glam::Mat3::from_cols(x_axis, y_axis, z_axis));
+                let x_raw = y_axis.cross(bone_axis);
+                let x_axis = if x_raw.length_squared() > 1e-8 {
+                    x_raw.normalize()
+                } else {
+                    let fallback = if bone_axis.x.abs() < 0.9 {
+                        Vec3::X
+                    } else {
+                        Vec3::Z
+                    };
+                    fallback.cross(bone_axis).normalize_or_zero()
+                };
+                let z_raw = x_axis.cross(y_axis);
+                let z_axis = if z_raw.length_squared() > 1e-8 {
+                    z_raw.normalize()
+                } else {
+                    bone_axis
+                };
+                let raw_rot = Quat::from_mat3(&glam::Mat3::from_cols(x_axis, y_axis, z_axis));
+                let frame_rot = if raw_rot.is_finite() && raw_rot.length_squared() > 1e-8 {
+                    raw_rot.normalize()
+                } else {
+                    Quat::IDENTITY
+                };
 
                 let (ang_lower, ang_upper) = match def.joint {
                     JointKind::Revolute => {
@@ -756,7 +785,7 @@ pub fn measure_radii(
         let idx = ((sorted.len() as f32) * pct) as usize;
         let idx = idx.min(sorted.len() - 1);
         let r_units = sorted[idx];
-        let r_m = r_units * UNIT_TO_M / radius_scale;
+        let r_m = r_units * UNIT_TO_M / radius_scale.max(1e-6);
         result[pi] = r_m.clamp(0.018, 0.2);
     }
 
@@ -894,7 +923,7 @@ mod tests {
         let front_perp = (front - bone_axis * front.dot(bone_axis)).normalize();
         let y_axis = front_perp * -1.0; // 肘
         let x_axis = y_axis.cross(bone_axis).normalize();
-        let z_axis = x_axis.cross(y_axis).normalize();
+        let _z_axis = x_axis.cross(y_axis).normalize();
 
         // 绕 X 正转 90°：骨轴应从 -Y 转向 +Z(front)
         let rot = Mat4::from_axis_angle(x_axis, std::f32::consts::FRAC_PI_2);
@@ -910,7 +939,7 @@ mod tests {
         let front_perp = (front - bone_axis * front.dot(bone_axis)).normalize();
         let y_axis = front_perp;
         let x_axis = y_axis.cross(bone_axis).normalize();
-        let z_axis = x_axis.cross(y_axis).normalize();
+        let _z_axis = x_axis.cross(y_axis).normalize();
 
         let rot = Mat4::from_axis_angle(x_axis, -std::f32::consts::FRAC_PI_4);
         let rotated = rot.transform_vector3(bone_axis);

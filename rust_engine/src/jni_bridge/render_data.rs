@@ -886,7 +886,14 @@ mod tests {
         model.update_normals = model.vertices.iter().map(|v| v.normal).collect();
         model.update_uvs = model.vertices.iter().map(|v| v.uv).collect();
         model.indices = vec![0, 1, 2, 3, 4, 5];
-        model.weights = vec![VertexWeight::Bdef1 { bone: 0 }; 6];
+        model.weights = vec![
+            VertexWeight::Bdef1 { bone: 0 },
+            VertexWeight::Bdef1 { bone: 0 },
+            VertexWeight::Bdef1 { bone: 0 },
+            VertexWeight::Bdef1 { bone: 1 },
+            VertexWeight::Bdef1 { bone: 1 },
+            VertexWeight::Bdef1 { bone: 1 },
+        ];
         model.materials = vec![MmdMaterial::default(), MmdMaterial::default()];
         model.submeshes = vec![SubMesh::new(0, 3, 0), SubMesh::new(3, 3, 1)];
 

@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Pseudo
 @Mixin(targets = "org.vivecraft.client_vr.render.helpers.VRArmHelper", remap = false)
 public abstract class VivecraftVRArmHelperMixin {
-    @Inject(method = "renderVRHands", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = "renderVRHands", at = @At("HEAD"), cancellable = true, remap = false, require = 0)
     private static void mmdskin$cancelVivecraftHands(float partialTick,
                                                      boolean renderMainHand,
                                                      boolean renderOffhand,

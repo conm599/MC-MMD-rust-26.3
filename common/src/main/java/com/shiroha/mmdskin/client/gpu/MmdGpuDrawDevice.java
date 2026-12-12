@@ -22,6 +22,7 @@ import com.shiroha.mmdskin.bridge.render.NativeRenderDataPort;
 import com.shiroha.mmdskin.client.draw.MmdDrawDevice;
 import com.shiroha.mmdskin.client.draw.MmdDrawRequest;
 import com.shiroha.mmdskin.client.draw.PipelineVariant;
+import com.shiroha.mmdskin.client.frame.MmdRenderSnapshot;
 import com.shiroha.mmdskin.client.metrics.ModelGpuMetricsPort;
 import com.shiroha.mmdskin.client.texture.MinecraftTextureResource;
 import com.shiroha.mmdskin.client.texture.TextureLease;
@@ -36,8 +37,10 @@ import org.joml.Vector3f;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -45,6 +48,8 @@ import java.util.Map;
 
 public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPort, AutoCloseable {
     private static final Logger LOGGER = LogManager.getLogger();
+    private static final Matrix4f IDENTITY_MATRIX = new Matrix4f();
+    private static final Deque<TargetOverride> TARGET_OVERRIDES = new ArrayDeque<>();
     private static final Comparator<PreparedDraw> DRAW_ORDER = Comparator
             .comparing(PreparedDraw::transparent)
             .thenComparing((PreparedDraw draw) -> draw.transparent() ? -draw.distanceSquared() : 0.0D)
@@ -55,10 +60,11 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
      * float MmdAlpha / float MmdLightFactor / float MmdOutlineWidth / float MmdEmission /
      * int MmdToonLevels / float MmdRimPower / float MmdRimIntensity /
      * float MmdSpecularPower / float MmdSpecularIntensity /
+     * float MmdFogFactor / float MmdMinAlpha /
      * vec3 MmdOutlineColor / vec3 MmdToonShadowColor。
      *
-     * <p>std140 自然对齐后的成员偏移为 0/64/128/144/160/164/168/172/176/180/184/188/192/208/224，
-     * 块大小 240 字节。
+     * <p>std140 自然对齐后的成员偏移为 0/64/128/144/160/164/168/172/176/180/184/188/192/196/200/208/224，
+     * 块大小仍为 240 字节（新增两个 float 刚好落在原 196..207 对齐填充内）。
      */
     private static final int UNIFORM_BLOCK_BYTES = 240;
     /** 单个 draw command 的骨骼调色板槽位大小：48 个 mat4。 */
@@ -89,6 +95,18 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
         this.textures = textures;
     }
 
+    public static void pushTargetOverride(GpuTextureView color, GpuTextureView depth) {
+        RenderSystem.assertOnRenderThread();
+        TARGET_OVERRIDES.push(new TargetOverride(color, depth));
+    }
+
+    public static void popTargetOverride() {
+        RenderSystem.assertOnRenderThread();
+        if (!TARGET_OVERRIDES.isEmpty()) {
+            TARGET_OVERRIDES.pop();
+        }
+    }
+
     @Override
     public void draw(List<MmdDrawRequest> orderedRequests) {
         RenderSystem.assertOnRenderThread();
@@ -96,23 +114,33 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
             return;
         }
 
+        // 先校验渲染目标再录制任何 GPU 上传命令，避免目标无效时早退留下未提交的 encoder 命令或前进 GpuMesh revision。
+        TargetOverride override = TARGET_OVERRIDES.peek();
+        boolean isTargetOverride = override != null;
+        GpuTextureView color;
+        GpuTextureView depth;
+        if (isTargetOverride) {
+            color = override.color();
+            depth = override.depth();
+        } else {
+            RenderTarget target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
+            color = target.getColorTextureView();
+            depth = target.hasDepth() ? target.getDepthTextureView() : null;
+        }
+        if (color == null || color.isClosed() || depth == null || depth.isClosed()) {
+            return;
+        }
+
         CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
         GpuTexture fallback = whiteTexture(encoder);
         FrameUniforms uniforms = FrameUniforms.capture();
-        List<PreparedDraw> draws = prepare(orderedRequests, encoder, fallback, uniforms);
+        List<PreparedDraw> draws = prepare(orderedRequests, encoder, fallback, uniforms, isTargetOverride);
         if (draws.isEmpty()) {
+            encoder.submit();
             return;
         }
         draws.sort(DRAW_ORDER);
         purgeTextureViews();
-
-        RenderTarget target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
-        GpuTextureView color = target.getColorTextureView();
-        GpuTextureView depth = target.hasDepth() ? target.getDepthTextureView() : null;
-        if (color == null) {
-            closeTextureLeases(draws);
-            return;
-        }
 
         // 26.3 的 uniform 全部通过 uniform buffer 绑定，必须在打开 Render Pass 之前写完。
         //
@@ -131,12 +159,8 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
         // 原版主 pass（LevelRenderer.lambda$addMainPass$0）就是这么建的，
         // 走 RenderPassDescriptor 构建器会与原版在深度附件的处理上产生差异，
         // 表现为 MMD 模型无视地形遮挡、直接盖在方块上。
-        if (depth == null) {
-            closeTextureLeases(draws);
-            return;
-        }
         try (RenderPass pass = encoder.createRenderPass(
-                () -> "MMD entity pass",
+                () -> isTargetOverride ? "MMD inventory PiP pass" : "MMD entity pass",
                 color,
                 java.util.Optional.empty(),
                 depth,
@@ -155,7 +179,7 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
     }
 
     private List<PreparedDraw> prepare(List<MmdDrawRequest> requests, CommandEncoder encoder,
-                                       GpuTexture fallback, FrameUniforms uniforms) {
+                                       GpuTexture fallback, FrameUniforms uniforms, boolean isTargetOverride) {
         ArrayList<PreparedDraw> draws = new ArrayList<>();
         long sequence = 0L;
         for (MmdDrawRequest request : requests) {
@@ -169,6 +193,8 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                 mesh.prepare(nativeData, encoder, request, description);
                 Matrix4f modelMatrix = request.snapshot().transform().toMatrix()
                         .scale(request.model().renderScale());
+                boolean guiContext = isTargetOverride
+                        || request.snapshot().context() == MmdRenderSnapshot.Context.INVENTORY;
                 List<NativeDrawCommand> commands = mesh.commands;
                 for (int commandIndex = 0; commandIndex < commands.size(); commandIndex++) {
                     NativeDrawCommand command = commands.get(commandIndex);
@@ -181,14 +207,14 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                     double distanceSquared = commandDistanceSquared(modelMatrix, command);
                     boolean toon = isToon(request.pipeline());
                     draws.add(new PreparedDraw(request, modelMatrix, mesh, command, commandIndex,
-                            selectMainPipeline(request.pipeline(), command, transparent),
-                            texture, textureLease, transparent, distanceSquared, sequence++, false));
-                    if (toon && uniforms.outlineEnabled()
+                            selectMainPipeline(request.pipeline(), command, transparent, guiContext),
+                            texture, textureLease, transparent, distanceSquared, sequence++, false, guiContext));
+                    if (!guiContext && toon && uniforms.outlineEnabled()
                             && (command.flags() & NativeDrawCommand.FLAG_OUTLINE) != 0
                             && mesh.outlineIndexBuffer != null) {
                         draws.add(new PreparedDraw(request, modelMatrix, mesh, command, commandIndex,
                                 PipelineVariant.TOON_OUTLINE,
-                                texture, null, transparent, distanceSquared, sequence++, true));
+                                texture, null, transparent, distanceSquared, sequence++, true, false));
                     }
                 }
             } catch (RuntimeException exception) {
@@ -231,13 +257,14 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
             materialColor(command.materialColor(), materialColor);
             uniformStaging.clear();
             Std140Builder builder = Std140Builder.intoBuffer(uniformStaging);
+            boolean guiContext = draw.guiContext();
             builder.putMat4f(draw.modelMatrix())
-                    .putMat4f(viewMatrix)
+                    .putMat4f(guiContext ? IDENTITY_MATRIX : viewMatrix)
                     .putVec4(materialColor[0], materialColor[1], materialColor[2], materialColor[3])
                     .putVec4(1.0F, 1.0F, 1.0F, 1.0F)
                     .putFloat(command.alpha())
                     .putFloat(uniforms.lightingEnabled()
-                            ? lightFactor(draw.request().snapshot().packedLight()) : 1.0F)
+                            ? (guiContext ? 1.0F : lightFactor(draw.request().snapshot().packedLight())) : 1.0F)
                     .putFloat(draw.outline() ? uniforms.outlineWidth() : 0.0F)
                     .putFloat(draw.pipeline() == PipelineVariant.GLOWING ? 1.0F : 0.0F)
                     .putInt(uniforms.toonLevels())
@@ -245,10 +272,12 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                     .putFloat(uniforms.rimIntensity())
                     .putFloat(uniforms.specularPower())
                     .putFloat(uniforms.specularIntensity())
+                    .putFloat(guiContext ? 0.0F : 1.0F)
+                    .putFloat(guiContext && !draw.transparent() ? 1.0F : 0.0F)
                     .putVec3(uniforms.outlineR(), uniforms.outlineG(), uniforms.outlineB())
                     .putVec3(uniforms.shadowR(), uniforms.shadowG(), uniforms.shadowB());
             // 写回 position 0，让 writeToBuffer 提交完整的 std140 块。
-            // 注意：对齐填充字节（196..207 / 220..223）和尾部（236..239）不会被清零，
+            // 注意：对齐填充字节（204..207 / 220..223）和尾部（236..239）不会被清零，
             // 但 GLSL std140 不读这些填充字节，成员偏移已逐项核对过。
             int stride = uniformStride();
             uniformStaging.position(0);
@@ -349,11 +378,14 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
 
     private static PipelineVariant selectMainPipeline(PipelineVariant requested,
                                                        NativeDrawCommand command,
-                                                       boolean transparent) {
+                                                       boolean transparent,
+                                                       boolean guiContext) {
         if (requested == PipelineVariant.GLOWING) {
             return PipelineVariant.GLOWING;
         }
-        boolean doubleSided = (command.flags() & NativeDrawCommand.FLAG_DOUBLE_SIDED) != 0;
+        // PiP 使用 scale(s, s, -s) 反射矩阵，在部分投影/后端下可能影响正面绕序；
+        // 使用双面管线（withCull(false)）与原版 ENTITY_CUTOUT/ENTITY_TRANSLUCENT 保持一致。
+        boolean doubleSided = guiContext || (command.flags() & NativeDrawCommand.FLAG_DOUBLE_SIDED) != 0;
         if (isToon(requested)) {
             if (transparent) {
                 return doubleSided ? PipelineVariant.TOON_TRANSLUCENT_DOUBLE_SIDED
@@ -725,7 +757,11 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
             boolean transparent,
             double distanceSquared,
             long sequence,
-            boolean outline) {
+            boolean outline,
+            boolean guiContext) {
+    }
+
+    private record TargetOverride(GpuTextureView color, GpuTextureView depth) {
     }
 
     private record FrameUniforms(

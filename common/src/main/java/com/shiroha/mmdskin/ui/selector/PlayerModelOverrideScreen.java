@@ -3,7 +3,10 @@ package com.shiroha.mmdskin.ui.selector;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.shiroha.mmdskin.asset.catalog.ModelInfo;
+import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.distrib.ModelDistributionClient;
+import com.shiroha.mmdskin.player.model.PlayerModelResolver;
+import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
 import com.shiroha.mmdskin.player.sync.PlayerModelOverride;
 import com.shiroha.mmdskin.player.sync.PlayerModelOverrideRegistry;
 import com.shiroha.mmdskin.ui.chrome.TranslucentTrayChrome;
@@ -260,7 +263,9 @@ public final class PlayerModelOverrideScreen extends Screen {
         if (name.isEmpty() || selectedModel == null || selectedModel.isBlank()) {
             return;
         }
-        PlayerModelOverrideRegistry.setOverride(name, resolveTargetUuid(), selectedModel);
+        UUID targetUuid = resolveTargetUuid();
+        PlayerModelOverrideRegistry.setOverride(name, targetUuid, selectedModel);
+        invalidateTargetRuntime(name, targetUuid);
     }
 
     private void submitClear() {
@@ -268,7 +273,33 @@ public final class PlayerModelOverrideScreen extends Screen {
         if (name.isEmpty()) {
             return;
         }
-        PlayerModelOverrideRegistry.removeOverride(name);
+        UUID targetUuid = resolveTargetUuid();
+        PlayerModelOverrideRegistry.removeOverride(name, targetUuid);
+        invalidateTargetRuntime(name, targetUuid);
+    }
+
+    private static void invalidateTargetRuntime(String targetName, UUID targetUuid) {
+        MmdClientRenderRuntime runtime = MmdClientRenderRuntime.currentIfInstalled().orElse(null);
+        if (runtime == null) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (targetUuid != null) {
+            runtime.models().invalidateOwner(targetUuid.toString());
+        } else if (targetName != null && !targetName.isBlank()) {
+            runtime.models().invalidateOwner(targetName);
+        }
+        if (minecraft.player != null) {
+            boolean matchesLocal = (targetUuid != null && minecraft.player.getUUID().equals(targetUuid))
+                    || minecraft.player.getName().getString().equalsIgnoreCase(targetName)
+                    || minecraft.player.getGameProfile().name().equalsIgnoreCase(targetName);
+            if (matchesLocal) {
+                runtime.models().invalidateOwner(PlayerModelResolver.getCacheKey(minecraft.player));
+                if (!MmdSkinRendererPlayerHelper.isUsingMmdModel(minecraft.player)) {
+                    runtime.firstPerson().reset();
+                }
+            }
+        }
     }
 
     // ========================================================================
@@ -284,12 +315,10 @@ public final class PlayerModelOverrideScreen extends Screen {
         nameBox.setTextColor(TranslucentTrayChrome.BODY_TEXT);
         nameBox.setTextColorUneditable(TranslucentTrayChrome.MUTED_TEXT);
         nameBox.setSuggestion(Component.translatable("gui.mmdskin.override.player_name.hint").getString());
-        nameBox.setResponder(value -> {
-            selectedModel = null;
-            targetScroll = 0.0f;
-            animatedScroll = 0.0f;
-        });
         nameBox.setValue(query);
+        nameBox.setResponder(value -> {
+            // 输入框用于填写玩家名而非筛选模型列表；保留已选模型和滚动位置，避免打字、TAB 补全或窗口缩放时被清空。
+        });
         this.addRenderableWidget(nameBox);
         this.setInitialFocus(nameBox);
     }

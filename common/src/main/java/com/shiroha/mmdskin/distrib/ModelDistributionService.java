@@ -373,10 +373,16 @@ public final class ModelDistributionService {
         if (!isEnabled() || player == null || handle == null) {
             return;
         }
-        ModelDistributionManifest manifest = buildManifest(modelName);
-        if (manifest == null) {
+        enqueuePreparedModel(handle, player, buildManifest(modelName), firstIncompletePath);
+    }
+
+    /** 把已构建好的分发清单加入玩家发送队列（主线程安全，不含磁盘 MD5 / HTTP 校验）。 */
+    public static void enqueuePreparedModel(Object handle, UUID player,
+                                            ModelDistributionManifest manifest, String firstIncompletePath) {
+        if (!isEnabled() || player == null || handle == null || manifest == null) {
             return;
         }
+        String modelName = manifest.modelName;
         Sender current = sender;
         if (current == null) {
             return;
@@ -553,16 +559,12 @@ public final class ModelDistributionService {
                 queue = pending.peek();
             }
             if (queue == null) {
-                QUEUES.remove(player);
+                QUEUES.remove(player, pending);
                 BUCKETS.remove(player);
                 continue;
             }
             if (!queue.hasNext()) {
-                synchronized (pending) {
-                    pending.poll();
-                }
-                QUEUES.remove(player);
-                BUCKETS.remove(player);
+                finishQueueHead(player, pending);
                 current.sendComplete(queue.handle, queue.modelName);
                 continue;
             }
@@ -609,19 +611,21 @@ public final class ModelDistributionService {
             }
 
             if (!queue.hasNext()) {
-                synchronized (pending) {
-                    pending.poll();
-                }
-                boolean more;
-                synchronized (pending) {
-                    more = !pending.isEmpty();
-                }
-                if (!more) {
-                    QUEUES.remove(player);
-                    BUCKETS.remove(player);
-                }
+                finishQueueHead(player, pending);
                 current.sendComplete(queue.handle, queue.modelName);
             }
+        }
+    }
+
+    private static void finishQueueHead(UUID player, Deque<PlayerQueue> pending) {
+        boolean empty;
+        synchronized (pending) {
+            pending.poll();
+            empty = pending.isEmpty();
+        }
+        if (empty) {
+            QUEUES.remove(player, pending);
+            BUCKETS.remove(player);
         }
     }
 

@@ -13,9 +13,9 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.EntityRenderers;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EntityType;
@@ -101,7 +101,7 @@ public final class MmdSkinRegisterClient {
             String entityTypeId = name.replace('.', ':');
             EntityType<?> entityType = findEntityType(entityTypeId);
             if (entityType != null) {
-                EntityRendererRegistry.register(entityType,
+                EntityRenderers.register(entityType,
                         context -> new LegacyEntityMmdRenderer<>(context, name));
             } else {
                 LOGGER.warn("{} 实体不存在，跳过渲染注册", entityTypeId);

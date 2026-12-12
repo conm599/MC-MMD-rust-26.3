@@ -212,9 +212,18 @@ fn read_bone_keyframe<R: Read>(reader: &mut R) -> Result<(String, BoneKeyframe)>
         interpolation[15],
     ];
 
-    // 坐标系转换：Z 轴和 W 分量反转
-    let translation = Vec3::new(tx, ty, -tz);
-    let orientation = Quat::from_xyzw(rx, ry, -rz, -rw).normalize();
+    // 坐标系转换：Z 轴和 W 分量反转（防护 NaN 与零四元数）
+    let translation = Vec3::new(
+        if tx.is_finite() { tx } else { 0.0 },
+        if ty.is_finite() { ty } else { 0.0 },
+        if tz.is_finite() { -tz } else { 0.0 },
+    );
+    let raw_orientation = Quat::from_xyzw(rx, ry, -rz, -rw);
+    let orientation = if raw_orientation.is_finite() && raw_orientation.length_squared() > 1e-8 {
+        raw_orientation.normalize()
+    } else {
+        Quat::IDENTITY
+    };
 
     let keyframe = BoneKeyframe {
         frame_index,
@@ -245,9 +254,14 @@ fn read_morph_keyframe<R: Read>(reader: &mut R) -> Result<(String, MorphKeyframe
         .map_err(|e| MmdError::VmdParse(format!("Failed to read frame index: {}", e)))?;
 
     // 权重
-    let weight = reader
+    let raw_weight = reader
         .read_f32::<LittleEndian>()
         .map_err(|e| MmdError::VmdParse(format!("Failed to read weight: {}", e)))?;
+    let weight = if raw_weight.is_finite() {
+        raw_weight
+    } else {
+        0.0
+    };
 
     let keyframe = MorphKeyframe {
         frame_index,
@@ -270,12 +284,19 @@ fn read_ik_keyframe<R: Read>(reader: &mut R) -> Result<Vec<IkKeyframe>> {
         .read_u8()
         .map_err(|e| MmdError::VmdParse(format!("Failed to read IK show flag: {}", e)))?;
 
-    // IK 信息数量
+    // IK 信息数量（设置上限防止恶意/损坏文件导致巨大预分配 OOM）
+    const MAX_IK_INFO_COUNT: u32 = 4096;
     let ik_info_count = reader
         .read_u32::<LittleEndian>()
         .map_err(|e| MmdError::VmdParse(format!("Failed to read IK info count: {}", e)))?;
+    if ik_info_count > MAX_IK_INFO_COUNT {
+        return Err(MmdError::VmdParse(format!(
+            "IK info count {} exceeds limit {}",
+            ik_info_count, MAX_IK_INFO_COUNT
+        )));
+    }
 
-    let mut keyframes = Vec::with_capacity(ik_info_count as usize);
+    let mut keyframes = Vec::with_capacity((ik_info_count as usize).min(256));
 
     for _ in 0..ik_info_count {
         // IK 名称 (20 字节)

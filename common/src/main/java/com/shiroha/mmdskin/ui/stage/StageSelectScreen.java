@@ -145,6 +145,7 @@ public class StageSelectScreen extends Screen {
         drawMotionSection(graphics);
         drawFooter(graphics);
         if (assignPanel != null) {
+            graphics.nextStratum();
             assignPanel.render(graphics, mouseX, mouseY);
         }
     }
@@ -394,6 +395,7 @@ public class StageSelectScreen extends Screen {
             y += LIST_ROW_HEIGHT + ROW_GAP;
         }
         graphics.disableScissor();
+        graphics.nextStratum();
         drawScrollbar(graphics, leftPanelX + LEFT_PANEL_WIDTH - 4, packListTop, packListBottom, packScroll, maxPackScroll());
     }
 
@@ -432,6 +434,7 @@ public class StageSelectScreen extends Screen {
             y += LIST_ROW_HEIGHT + ROW_GAP;
         }
         graphics.disableScissor();
+        graphics.nextStratum();
         drawScrollbar(graphics, leftPanelX + LEFT_PANEL_WIDTH - 4, motionListTop, motionListBottom, motionScroll, maxMotionScroll());
     }
 
@@ -466,6 +469,7 @@ public class StageSelectScreen extends Screen {
         String label = StageScreenUtils.wb("camera_height.short") + ": " + String.format(Locale.ROOT, "%+.2f", state.cameraHeightOffset());
         graphics.text(this.font, label, leftPanelX + 10, cameraSliderLabelY, COLOR_TEXT_DIM, false);
         graphics.fill(cameraSliderX, cameraSliderTrackY, cameraSliderX + cameraSliderWidth, cameraSliderTrackY + 4, TranslucentTrayChrome.LIST_BACKGROUND);
+        graphics.nextStratum();
         int thumbX = cameraSliderX + Math.round(((state.cameraHeightOffset() + 2.0f) / 4.0f) * (cameraSliderWidth - 6));
         graphics.fill(thumbX, cameraSliderTrackY - 2, thumbX + 6, cameraSliderTrackY + 6, COLOR_ACCENT);
     }
@@ -477,6 +481,7 @@ public class StageSelectScreen extends Screen {
         int filledWidth = Math.round(state.audioVolume() * audioSliderWidth);
         graphics.fill(audioSliderX, audioSliderTrackY, audioSliderX + filledWidth, audioSliderTrackY + 4,
                 hoveredAudioSlider || draggingAudioVolume ? StageScreenUtils.brighten(COLOR_ACCENT) : COLOR_ACCENT);
+        graphics.nextStratum();
         int thumbX = audioSliderX + Math.round(state.audioVolume() * (audioSliderWidth - 6));
         graphics.fill(thumbX, audioSliderTrackY - 2, thumbX + 6, audioSliderTrackY + 6, COLOR_ACCENT);
     }

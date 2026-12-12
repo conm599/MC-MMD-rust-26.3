@@ -2,6 +2,7 @@
 
 use glam::{Mat4, Vec3};
 
+pub mod arm_avoidance;
 pub mod bullet_ffi;
 pub mod config;
 mod mmd_joint;

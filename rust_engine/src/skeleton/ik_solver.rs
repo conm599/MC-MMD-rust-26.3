@@ -6,7 +6,7 @@ use std::f32::consts::PI;
 use super::bone_link::{BoneFlags, BoneLink, IkConfig, IkLink};
 
 /// IK 链节点状态
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct IkChainState {
     /// 上一帧的欧拉角（用于连续性）
     prev_angle: Vec3,
@@ -14,6 +14,16 @@ struct IkChainState {
     plane_mode_angle: f32,
     /// 最佳 IK 旋转（用于回退）
     best_ik_rotate: Quat,
+}
+
+impl Default for IkChainState {
+    fn default() -> Self {
+        Self {
+            prev_angle: Vec3::ZERO,
+            plane_mode_angle: 0.0,
+            best_ik_rotate: Quat::IDENTITY,
+        }
+    }
 }
 
 /// 求解轴类型
@@ -92,7 +102,7 @@ impl IkSolver {
             let ik_pos = bones[self.bone_index].local_to_world.col(3).truncate();
             let distance = (target_pos - ik_pos).length();
 
-            if distance < best_distance {
+            if distance.is_finite() && distance < best_distance {
                 best_distance = distance;
                 // 保存最佳结果
                 for (i, link) in self.config.links.iter().enumerate() {
@@ -347,7 +357,7 @@ impl IkSolver {
     /// 从旋转矩阵分解欧拉角
     fn decompose_rotation(m: Mat3, prev: Vec3) -> Vec3 {
         let epsilon = 1.0e-6_f32;
-        let sy = -m.col(0).z;
+        let sy = (-m.col(0).z).clamp(-1.0, 1.0);
 
         let result = if (1.0 - sy.abs()) < epsilon {
             // Gimbal lock
@@ -358,22 +368,22 @@ impl IkSolver {
             if sx.abs() < sz.abs() {
                 let cx = prev.x.cos();
                 if cx > 0.0 {
-                    Vec3::new(0.0, ry, (-m.col(1).x).asin())
+                    Vec3::new(0.0, ry, (-m.col(1).x).clamp(-1.0, 1.0).asin())
                 } else {
-                    Vec3::new(PI, ry, m.col(1).x.asin())
+                    Vec3::new(PI, ry, m.col(1).x.clamp(-1.0, 1.0).asin())
                 }
             } else {
                 let cz = prev.z.cos();
                 if cz > 0.0 {
-                    Vec3::new((-m.col(2).y).asin(), ry, 0.0)
+                    Vec3::new((-m.col(2).y).clamp(-1.0, 1.0).asin(), ry, 0.0)
                 } else {
-                    Vec3::new(m.col(2).y.asin(), ry, PI)
+                    Vec3::new(m.col(2).y.clamp(-1.0, 1.0).asin(), ry, PI)
                 }
             }
         } else {
             Vec3::new(
                 m.col(1).z.atan2(m.col(2).z),
-                (-m.col(0).z).asin(),
+                sy.asin(),
                 m.col(0).y.atan2(m.col(0).x),
             )
         };
@@ -437,13 +447,22 @@ impl IkSolver {
         r
     }
 
-    /// 递归更新全局变换
+    /// 递归更新全局变换（带深度环路保护）
     pub(crate) fn update_global_transform_recursive(
         bones: &mut [BoneLink],
         children_cache: &[Vec<usize>],
         idx: usize,
     ) {
-        if idx >= bones.len() {
+        Self::update_global_transform_recursive_depth(bones, children_cache, idx, 0);
+    }
+
+    fn update_global_transform_recursive_depth(
+        bones: &mut [BoneLink],
+        children_cache: &[Vec<usize>],
+        idx: usize,
+        depth: usize,
+    ) {
+        if idx >= bones.len() || depth >= bones.len() {
             return;
         }
 
@@ -460,8 +479,35 @@ impl IkSolver {
         // 递归更新子骨骼
         if idx < children_cache.len() {
             for &child_idx in &children_cache[idx] {
-                Self::update_global_transform_recursive(bones, children_cache, child_idx);
+                Self::update_global_transform_recursive_depth(
+                    bones,
+                    children_cache,
+                    child_idx,
+                    depth + 1,
+                );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ik_chain_state_default_should_use_identity_quaternion() {
+        let state = IkChainState::default();
+        assert_eq!(state.best_ik_rotate, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn decompose_rotation_should_clamp_out_of_range_values_without_nan() {
+        let m = Mat3::from_cols(
+            Vec3::new(0.0, 0.0, -1.0001),
+            Vec3::new(1.0001, 0.0, 0.0),
+            Vec3::new(0.0, -1.0001, 0.0),
+        );
+        let euler = IkSolver::decompose_rotation(m, Vec3::ZERO);
+        assert!(euler.is_finite());
     }
 }

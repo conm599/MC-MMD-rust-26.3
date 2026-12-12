@@ -2,6 +2,7 @@
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
 use super::bezier_curve::BezierCurveFactory;
 use super::interpolation::{
@@ -116,23 +117,21 @@ impl BoneMotionTrack {
         self.keyframes.remove(&frame_index)
     }
 
-    /// 查找最近的前后关键帧
+    /// 查找最近的前后关键帧（O(log K)）
     fn search_closest_keyframes(
         &self,
         frame_index: u32,
     ) -> (Option<&BoneKeyframe>, Option<&BoneKeyframe>) {
-        let mut prev = None;
-        let mut next = None;
-
-        for (idx, kf) in &self.keyframes {
-            if *idx <= frame_index {
-                prev = Some(kf);
-            } else {
-                next = Some(kf);
-                break;
-            }
-        }
-
+        let prev = self
+            .keyframes
+            .range(..=frame_index)
+            .next_back()
+            .map(|(_, kf)| kf);
+        let next = self
+            .keyframes
+            .range((Bound::Excluded(frame_index), Bound::Unbounded))
+            .next()
+            .map(|(_, kf)| kf);
         (prev, next)
     }
 }
@@ -165,18 +164,16 @@ impl MotionTrack for BoneMotionTrack {
     }
 
     fn search_closest(&self, frame_index: u32) -> (Option<u32>, Option<u32>) {
-        let mut prev = None;
-        let mut next = None;
-
-        for idx in self.keyframes.keys() {
-            if *idx <= frame_index {
-                prev = Some(*idx);
-            } else {
-                next = Some(*idx);
-                break;
-            }
-        }
-
+        let prev = self
+            .keyframes
+            .range(..=frame_index)
+            .next_back()
+            .map(|(&idx, _)| idx);
+        let next = self
+            .keyframes
+            .range((Bound::Excluded(frame_index), Bound::Unbounded))
+            .next()
+            .map(|(&idx, _)| idx);
         (prev, next)
     }
 
@@ -353,23 +350,21 @@ impl MorphMotionTrack {
         self.keyframes.remove(&frame_index)
     }
 
-    /// 查找最近的前后关键帧
+    /// 查找最近的前后关键帧（O(log K)）
     fn search_closest_keyframes(
         &self,
         frame_index: u32,
     ) -> (Option<&MorphKeyframe>, Option<&MorphKeyframe>) {
-        let mut prev = None;
-        let mut next = None;
-
-        for (idx, kf) in &self.keyframes {
-            if *idx <= frame_index {
-                prev = Some(kf);
-            } else {
-                next = Some(kf);
-                break;
-            }
-        }
-
+        let prev = self
+            .keyframes
+            .range(..=frame_index)
+            .next_back()
+            .map(|(_, kf)| kf);
+        let next = self
+            .keyframes
+            .range((Bound::Excluded(frame_index), Bound::Unbounded))
+            .next()
+            .map(|(_, kf)| kf);
         (prev, next)
     }
 }
@@ -388,18 +383,16 @@ impl MotionTrack for MorphMotionTrack {
     }
 
     fn search_closest(&self, frame_index: u32) -> (Option<u32>, Option<u32>) {
-        let mut prev = None;
-        let mut next = None;
-
-        for idx in self.keyframes.keys() {
-            if *idx <= frame_index {
-                prev = Some(*idx);
-            } else {
-                next = Some(*idx);
-                break;
-            }
-        }
-
+        let prev = self
+            .keyframes
+            .range(..=frame_index)
+            .next_back()
+            .map(|(&idx, _)| idx);
+        let next = self
+            .keyframes
+            .range((Bound::Excluded(frame_index), Bound::Unbounded))
+            .next()
+            .map(|(&idx, _)| idx);
         (prev, next)
     }
 
@@ -468,17 +461,13 @@ impl IkMotionTrack {
         self.keyframes.insert(keyframe.frame_index, keyframe)
     }
 
-    /// 查找指定帧的 IK 启用状态
+    /// 查找指定帧的 IK 启用状态（O(log K)）
     pub fn is_enabled_at(&self, frame_index: u32) -> bool {
-        let mut enabled = true; // 默认启用
-        for (idx, kf) in &self.keyframes {
-            if *idx <= frame_index {
-                enabled = kf.enabled;
-            } else {
-                break;
-            }
-        }
-        enabled
+        self.keyframes
+            .range(..=frame_index)
+            .next_back()
+            .map(|(_, kf)| kf.enabled)
+            .unwrap_or(true)
     }
 
     /// 获取最大帧索引
@@ -576,23 +565,21 @@ impl CameraMotionTrack {
         self.keyframes.keys().last().copied().unwrap_or(0)
     }
 
-    /// 查找最近的前后关键帧
+    /// 查找最近的前后关键帧（O(log K)）
     fn search_closest_keyframes(
         &self,
         frame_index: u32,
     ) -> (Option<&CameraKeyframe>, Option<&CameraKeyframe>) {
-        let mut prev = None;
-        let mut next = None;
-
-        for (idx, kf) in &self.keyframes {
-            if *idx <= frame_index {
-                prev = Some(kf);
-            } else {
-                next = Some(kf);
-                break;
-            }
-        }
-
+        let prev = self
+            .keyframes
+            .range(..=frame_index)
+            .next_back()
+            .map(|(_, kf)| kf);
+        let next = self
+            .keyframes
+            .range((Bound::Excluded(frame_index), Bound::Unbounded))
+            .next()
+            .map(|(_, kf)| kf);
         (prev, next)
     }
 
@@ -609,7 +596,7 @@ impl CameraMotionTrack {
         let qx = Quat::from_rotation_x(angle.x);
         let qy = Quat::from_rotation_y(angle.y);
         let qz = Quat::from_rotation_z(angle.z);
-        let view_orientation = qz * qx * qy;
+        let view_orientation = (qz * qx * qy).normalize();
 
         // 视图矩阵 = rotation * translation(-look_at)
         let rot_mat = Mat4::from_quat(view_orientation);
@@ -620,7 +607,11 @@ impl CameraMotionTrack {
         view_matrix.w_axis.z += -distance;
 
         // 从视图矩阵求逆提取相机世界位置
-        let inv = view_matrix.inverse();
+        let inv = if view_matrix.is_finite() && view_matrix.determinant().abs() > 1e-8 {
+            view_matrix.inverse()
+        } else {
+            Mat4::IDENTITY
+        };
         let position_mmd = Vec3::new(inv.w_axis.x, inv.w_axis.y, inv.w_axis.z);
 
         // MMD → MC 坐标转换（Z 取反）
@@ -629,7 +620,7 @@ impl CameraMotionTrack {
 
         // 方向向量法提取 pitch/yaw（保证相机朝向 look_at）
         let dir = (look_at_mc - position_mc).normalize_or_zero();
-        let mc_pitch = (-dir.y).asin();
+        let mc_pitch = (-dir.y).clamp(-1.0, 1.0).asin();
         let mc_yaw = (-dir.x).atan2(dir.z);
 
         // 从旋转矩阵提取 roll：比较实际 up 与无 roll 时的 up
@@ -641,7 +632,12 @@ impl CameraMotionTrack {
         let world_up = Vec3::Y;
         let right = dir.cross(world_up).normalize_or_zero();
         let no_roll_up = if right.length_squared() > 1e-6 {
-            right.cross(dir).normalize()
+            let up_dir = right.cross(dir);
+            if up_dir.length_squared() > 1e-8 {
+                up_dir.normalize()
+            } else {
+                Vec3::Y
+            }
         } else {
             // forward 接近垂直时退化，roll 无意义
             Vec3::Y

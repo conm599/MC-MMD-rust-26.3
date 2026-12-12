@@ -7,16 +7,15 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_ApplyVpdMo
     model: jlong,
     filename: JString,
 ) -> jint {
-    use crate::animation::VpdFile;
+    bridge_or("ApplyVpdMorph", -2, || {
+        use crate::animation::VpdFile;
 
-    let filename_str: String = match env.get_string(&filename) {
-        Ok(s) => s.into(),
-        Err(_) => return -1,
-    };
+        let Ok(filename_str) = read_jstring_checked(&mut env, &filename, "ApplyVpdMorph") else {
+            return Ok(-1);
+        };
 
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let mut model = model_arc.lock().unwrap();
+        let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+        let mut model = model_arc.lock()?;
 
         match VpdFile::load(&filename_str) {
             Ok(vpd) => {
@@ -41,14 +40,11 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_ApplyVpdMo
                 }
 
                 // 返回编码值: 高16位骨骼数，低16位 Morph 数
-                return ((bone_count & 0xFFFF) << 16) | (morph_count & 0xFFFF);
+                Ok(((bone_count & 0xFFFF) << 16) | (morph_count & 0xFFFF))
             }
-            Err(_) => {
-                return -1;
-            }
+            Err(_) => Ok(-1),
         }
-    }
-    -2
+    })
 }
 
 // 重置所有 Morph 权重和 VPD 骨骼姿势覆盖
@@ -58,15 +54,12 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_ResetAllMo
     _class: JClass,
     model: jlong,
 ) {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let mut model = model_arc.lock().unwrap();
-        model.morph_manager.reset_all_weights();
-        model.clear_vpd_bone_overrides();
-    }
+    with_model_or("ResetAllMorphs", model, (), |m| {
+        m.morph_manager.reset_all_weights();
+        m.clear_vpd_bone_overrides();
+        Ok(())
+    });
 }
-
-// 设置单个 Morph 权重（通过名称）
 
 // 获取 Morph 数量
 #[no_mangle]
@@ -75,12 +68,9 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetMorphCo
     _class: JClass,
     model: jlong,
 ) -> jlong {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let model = model_arc.lock().unwrap();
-        return model.morph_manager.morph_count() as jlong;
-    }
-    0
+    with_model_or("GetMorphCount", model, 0, |m| {
+        Ok(m.morph_manager.morph_count() as jlong)
+    })
 }
 
 // 获取 Morph 名称（通过索引）
@@ -91,21 +81,19 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetMorphNa
     model: jlong,
     index: jint,
 ) -> jstring {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let model = model_arc.lock().unwrap();
-        if let Some(morph) = model.morph_manager.get_morph(index as usize) {
-            if let Ok(s) = env.new_string(&morph.name) {
-                return s.into_raw();
-            }
-        }
-    }
-    env.new_string("")
-        .map(|s| s.into_raw())
-        .unwrap_or(ptr::null_mut())
+    bridge_or("GetMorphName", ptr::null_mut(), || {
+        let name = catch_bridge(|| {
+            let idx = usize::try_from(index)
+                .map_err(|_| BridgeError::InvalidData(format!("无效 Morph 索引: {index}")))?;
+            let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+            let m = model_arc.lock()?;
+            Ok(m.morph_manager.get_morph(idx).map(|morph| morph.name.clone()))
+        })
+        .ok()
+        .flatten();
+        Ok(jstring_from_str(&env, name.as_deref().unwrap_or("")))
+    })
 }
-
-// 获取 Morph 权重（通过索引）
 
 // 设置 Morph 权重（通过索引）
 #[no_mangle]
@@ -116,13 +104,12 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetMorphWe
     index: jint,
     weight: jfloat,
 ) {
-    let models = MODELS.read().unwrap();
-    if let Some(model_arc) = models.get(&model) {
-        let mut model = model_arc.lock().unwrap();
-        model.morph_manager.set_morph_weight(index as usize, weight);
-    }
+    with_model_or("SetMorphWeight", model, (), |m| {
+        let idx = usize::try_from(index)
+            .map_err(|_| BridgeError::InvalidData(format!("无效 Morph 索引: {index}")))?;
+        if weight.is_finite() {
+            m.morph_manager.set_morph_weight(idx, weight);
+        }
+        Ok(())
+    });
 }
-
-// 物理运行时配置入口。
-
-// 设置全局物理配置（Bullet3，实时调整）

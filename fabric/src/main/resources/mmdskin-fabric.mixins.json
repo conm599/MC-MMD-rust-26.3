@@ -4,7 +4,9 @@
   "package": "com.shiroha.mmdskin.mixin.fabric",
   "plugin": "com.shiroha.mmdskin.mixin.fabric.compat.MmdFabricMixinPlugin",
   "compatibilityLevel": "JAVA_25",
-  "mixins": [],
+  "mixins": [
+    "LivingEntityDimensionsMixin"
+  ],
   "client": [
     "FabricPlayerRendererMixin",
     "InventoryScreenMixin",
@@ -22,7 +24,8 @@
     "MouseHandlerMixin",
     "KeyboardInputMixin",
     "EntityMixin",
-    "GuiEntityRendererMixin"
+    "GuiEntityRendererMixin",
+    "PictureInPictureRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -2,6 +2,7 @@ package com.shiroha.mmdskin.ui.selector;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.shiroha.mmdskin.config.ModelConfigData;
+import com.shiroha.mmdskin.ui.chrome.TranslucentTrayChrome;
 import com.shiroha.mmdskin.ui.selector.application.ModelSettingsApplicationService;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -50,6 +51,8 @@ public class ModelSettingsScreen extends Screen {
     private int listTop, listBottom;
 
     private int draggingSlider = -1;
+    private int scrollOffset = 0;
+    private int maxScroll = 0;
 
     private static final int COLOR_SLOT_BOUND = 0xFF40C080;
     private static final int COLOR_SLOT_UNBOUND = 0xFF505560;
@@ -59,8 +62,6 @@ public class ModelSettingsScreen extends Screen {
     private static final int SETTING_EYE_MAX_ANGLE = 1;
     private static final int SETTING_MODEL_SCALE = 2;
     private static final int SETTING_HELD_ITEM_SCALE = 3;
-
-    private int quickSlotSectionY = 0;
 
     public ModelSettingsScreen(String modelName, Screen parentScreen) {
         super(Component.translatable("gui.mmdskin.model_settings.title"));
@@ -79,6 +80,7 @@ public class ModelSettingsScreen extends Screen {
 
         listTop = panelY + HEADER_HEIGHT;
         listBottom = panelY + panelH - FOOTER_HEIGHT;
+        updateMaxScroll();
 
         int btnY = listBottom + 4;
         int btnW = (PANEL_WIDTH - 16) / 3;
@@ -119,6 +121,11 @@ public class ModelSettingsScreen extends Screen {
         renderSettings(guiGraphics, mouseX, mouseY);
         guiGraphics.disableScissor();
 
+        if (maxScroll > 0) {
+            guiGraphics.nextStratum();
+            TranslucentTrayChrome.drawScrollbar(guiGraphics, panelX + PANEL_WIDTH - 4, listTop, listBottom, scrollOffset, maxScroll);
+        }
+
         super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
     }
 
@@ -136,8 +143,31 @@ public class ModelSettingsScreen extends Screen {
         guiGraphics.fill(panelX + 8, listTop - 2, panelX + PANEL_WIDTH - 8, listTop - 1, COLOR_SEPARATOR);
     }
 
+    private void updateMaxScroll() {
+        int contentHeight = calculateContentHeight();
+        int visibleHeight = Math.max(0, listBottom - listTop);
+        maxScroll = Math.max(0, contentHeight - visibleHeight);
+        scrollOffset = Math.max(0, Math.min(maxScroll, scrollOffset));
+    }
+
+    private int calculateContentHeight() {
+        return 4
+                + 12 + (ITEM_HEIGHT + ITEM_SPACING) * 2
+                + 4 + 8 + 12 + (ITEM_HEIGHT + ITEM_SPACING)
+                + 4 + 8 + 12 + (ITEM_HEIGHT + ITEM_SPACING)
+                + 4 + 8 + 12 + (16 * 2 + 3) + 12;
+    }
+
+    private int quickSlotSectionY() {
+        return listTop + 4 - scrollOffset
+                + 12 + (ITEM_HEIGHT + ITEM_SPACING) * 2
+                + 4 + 8 + 12 + (ITEM_HEIGHT + ITEM_SPACING)
+                + 4 + 8 + 12 + (ITEM_HEIGHT + ITEM_SPACING)
+                + 4 + 8 + 12;
+    }
+
     private void renderSettings(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY) {
-        int y = listTop + 4;
+        int y = listTop + 4 - scrollOffset;
         int itemX = panelX + 6;
         int itemW = PANEL_WIDTH - 12;
 
@@ -186,7 +216,6 @@ public class ModelSettingsScreen extends Screen {
         guiGraphics.text(this.font, Component.translatable("gui.mmdskin.model_settings.quick_bind"), itemX, y, COLOR_TEXT_DIM);
         y += 12;
 
-        quickSlotSectionY = y;
         renderQuickSlots(guiGraphics, itemX, y, itemW, mouseX, mouseY);
     }
 
@@ -206,7 +235,8 @@ public class ModelSettingsScreen extends Screen {
             boolean isBoundToThis = binding.boundToCurrentModel();
             boolean isBoundToOther = boundModel != null && !boundModel.isEmpty() && !isBoundToThis;
             boolean isHovered = mouseX >= btnX && mouseX <= btnX + btnW
-                             && mouseY >= btnY && mouseY <= btnY + btnH;
+                             && mouseY >= btnY && mouseY <= btnY + btnH
+                             && mouseY >= listTop && mouseY <= listBottom;
 
             int bgColor;
             if (isBoundToThis) {
@@ -237,7 +267,8 @@ public class ModelSettingsScreen extends Screen {
     private void renderToggle(GuiGraphicsExtractor guiGraphics, String label, boolean value,
                                int x, int y, int w, int mouseX, int mouseY, int settingId) {
         boolean isHovered = mouseX >= x && mouseX <= x + w
-                         && mouseY >= y && mouseY <= y + ITEM_HEIGHT;
+                         && mouseY >= y && mouseY <= y + ITEM_HEIGHT
+                         && mouseY >= listTop && mouseY <= listBottom;
 
         if (isHovered) {
             guiGraphics.fill(x, y, x + w, y + ITEM_HEIGHT, COLOR_ITEM_HOVER);
@@ -258,7 +289,8 @@ public class ModelSettingsScreen extends Screen {
                                float min, float max, int x, int y, int w,
                                int mouseX, int mouseY, int settingId) {
         boolean isHovered = mouseX >= x && mouseX <= x + w
-                         && mouseY >= y && mouseY <= y + ITEM_HEIGHT;
+                         && mouseY >= y && mouseY <= y + ITEM_HEIGHT
+                         && mouseY >= listTop && mouseY <= listBottom;
 
         if (isHovered) {
             guiGraphics.fill(x, y, x + w, y + ITEM_HEIGHT, COLOR_ITEM_HOVER);
@@ -285,8 +317,10 @@ public class ModelSettingsScreen extends Screen {
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         double mouseX = event.x();
         double mouseY = event.y();
-        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
-            int y = listTop + 4;
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT
+                && mouseX >= panelX && mouseX <= panelX + PANEL_WIDTH
+                && mouseY >= listTop && mouseY <= listBottom) {
+            int y = listTop + 4 - scrollOffset;
             int itemX = panelX + 6;
             int itemW = PANEL_WIDTH - 12;
 
@@ -322,7 +356,7 @@ public class ModelSettingsScreen extends Screen {
                 return true;
             }
 
-            if (handleQuickSlotClick(mouseX, mouseY, itemX, itemW)) {
+            if (handleQuickSlotClick(mouseX, mouseY, itemX, quickSlotSectionY(), itemW)) {
                 return true;
             }
         }
@@ -381,6 +415,16 @@ public class ModelSettingsScreen extends Screen {
     }
 
     @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (mouseX >= panelX && mouseX <= panelX + PANEL_WIDTH
+                && mouseY >= listTop && mouseY <= listBottom && maxScroll > 0) {
+            scrollOffset = Math.max(0, Math.min(maxScroll, scrollOffset - (int) (scrollY * 18)));
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    @Override
     public boolean keyPressed(KeyEvent event) {
         if (event.isEscape()) {
             this.onClose();
@@ -399,10 +443,9 @@ public class ModelSettingsScreen extends Screen {
         return false;
     }
 
-    private boolean handleQuickSlotClick(double mouseX, double mouseY, int x, int w) {
+    private boolean handleQuickSlotClick(double mouseX, double mouseY, int x, int y, int w) {
         int btnW = (w - 4) / 2;
         int btnH = 16;
-        int y = quickSlotSectionY;
 
         for (int i = 0; i < 4; i++) {
             int col = i % 2;

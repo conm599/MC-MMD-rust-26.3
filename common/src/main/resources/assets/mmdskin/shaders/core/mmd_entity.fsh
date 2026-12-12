@@ -9,7 +9,7 @@
 uniform sampler2D Sampler0;
 
 // MMD 自有 uniform 块：成员顺序必须与 MmdGpuDrawDevice 的 Std140Builder 写入顺序逐项一致，
-// std140 自然对齐后各成员偏移为 0/64/128/144/160/164/168/172/176/180/184/188/192/208/224，块大小 240 字节。
+// std140 自然对齐后各成员偏移为 0/64/128/144/160/164/168/172/176/180/184/188/192/196/200/208/224，块大小 240 字节。
 layout(std140) uniform MmdUniforms {
     mat4 MmdModelMat;
     mat4 MmdViewMat;
@@ -24,6 +24,8 @@ layout(std140) uniform MmdUniforms {
     float MmdRimIntensity;
     float MmdSpecularPower;
     float MmdSpecularIntensity;
+    float MmdFogFactor;
+    float MmdMinAlpha;
     vec3 MmdOutlineColor;
     vec3 MmdToonShadowColor;
 };
@@ -39,6 +41,11 @@ layout(location = 7) in float outlineFade;
 
 layout(location = 0) out vec4 fragColor;
 
+vec3 safeNormalize(vec3 v, vec3 fallback) {
+    float lenSq = dot(v, v);
+    return lenSq > 1e-12 ? v * inversesqrt(lenSq) : fallback;
+}
+
 void main() {
 #ifdef MMD_OUTLINE
     vec4 texel = texture(Sampler0, texCoord0);
@@ -51,9 +58,9 @@ void main() {
     color.rgb *= mix(MmdLightFactor, 1.0, MmdEmission);
     color.a *= MmdAlpha;
 #ifdef MMD_TOON
-    vec3 normal = normalize(viewNormal);
-    vec3 viewDirection = normalize(-viewPosition);
-    vec3 lightDirection = normalize(viewLightDirection);
+    vec3 normal = safeNormalize(viewNormal, vec3(0.0, 1.0, 0.0));
+    vec3 viewDirection = safeNormalize(-viewPosition, vec3(0.0, 0.0, 1.0));
+    vec3 lightDirection = safeNormalize(viewLightDirection, vec3(0.0, 1.0, 0.0));
     float levels = max(float(MmdToonLevels), 2.0);
     float halfLambert = clamp(dot(normal, lightDirection) * 0.5 + 0.5, 0.0, 1.0);
     float scaledBand = halfLambert * (levels - 1.0);
@@ -64,10 +71,12 @@ void main() {
     color.rgb = albedo * mix(coldShadow, vec3(1.0), lightBand);
 
     float shadowMask = 1.0 - smoothstep(0.45, 0.7, halfLambert);
-    float rim = pow(1.0 - max(dot(normal, viewDirection), 0.0), MmdRimPower)
+    float rimBase = clamp(1.0 - max(dot(normal, viewDirection), 0.0), 0.0, 1.0);
+    float rim = (rimBase > 0.0 ? pow(rimBase, max(MmdRimPower, 1e-4)) : 0.0)
         * MmdRimIntensity * shadowMask;
-    vec3 halfDirection = normalize(lightDirection + viewDirection);
-    float specularRaw = pow(max(dot(normal, halfDirection), 0.0), MmdSpecularPower);
+    vec3 halfDirection = safeNormalize(lightDirection + viewDirection, viewDirection);
+    float specBase = max(dot(normal, halfDirection), 0.0);
+    float specularRaw = specBase > 0.0 ? pow(specBase, max(MmdSpecularPower, 1e-4)) : 0.0;
     float specular = smoothstep(0.45, 0.55, specularRaw) * MmdSpecularIntensity
         * smoothstep(0.45, 0.7, halfLambert);
     color.rgb += albedo * rim + vec3(specular);
@@ -79,7 +88,9 @@ void main() {
     if (color.a <= 0.1) {
         discard;
     }
-    fragColor = apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance,
+    color.a = max(color.a, MmdMinAlpha);
+    vec4 fogged = apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance,
         FogEnvironmentalStart, FogEnvironmentalEnd,
         FogRenderDistanceStart, FogRenderDistanceEnd, FogColor);
+    fragColor = vec4(mix(color.rgb, fogged.rgb, MmdFogFactor), color.a);
 }

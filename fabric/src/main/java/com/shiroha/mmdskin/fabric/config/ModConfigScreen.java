@@ -5,6 +5,7 @@ import com.shiroha.mmdskin.bridge.NativePortAdapters;
 import com.shiroha.mmdskin.asset.catalog.ModelInfo;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.config.ConfigData;
+import com.shiroha.mmdskin.config.ConfigManager;
 import com.shiroha.mmdskin.config.UIConstants;
 import com.shiroha.mmdskin.fabric.render.MobReplacementTargets;
 import java.util.ArrayList;
@@ -93,6 +94,15 @@ public final class ModConfigScreen {
             .setTooltip(Component.translatable("gui.mmdskin.mod_settings.first_person_camera_vertical_offset.tooltip"))
             .setTextGetter(value -> Component.literal(String.format(Locale.ROOT, "%.3f", value.intValue() / 1000.0F)))
             .setSaveConsumer(value -> data.firstPersonCameraVerticalOffset = value.intValue() / 1000.0F)
+            .build());
+
+        category.addEntry(entryBuilder
+            .startBooleanToggle(
+                Component.translatable("gui.mmdskin.mod_settings.model_height_arm_reach"),
+                ConfigManager.isModelHeightArmReachEnabled())
+            .setDefaultValue(false)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.model_height_arm_reach.tooltip"))
+            .setSaveConsumer(ConfigManager::setModelHeightArmReachEnabled)
             .build());
     }
 
@@ -346,6 +356,13 @@ public final class ModConfigScreen {
             .setDefaultValue(true)
             .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_kinematic_filter.tooltip"))
             .setSaveConsumer(value -> data.physicsKinematicFilter = value)
+            .build());
+
+        category.addEntry(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance"), data.physicsArmAvoidanceEnabled)
+            .setDefaultValue(false)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance.tooltip"))
+            .setSaveConsumer(value -> data.physicsArmAvoidanceEnabled = value)
             .build());
 
         category.addEntry(entryBuilder
@@ -652,6 +669,7 @@ public final class ModConfigScreen {
                 data.physicsKinematicFilter,
                 data.physicsDebugLog
             );
+            NativePortAdapters.physics().setArmAvoidanceEnabled(data.physicsArmAvoidanceEnabled);
         } catch (UnsatisfiedLinkError error) {
             LOGGER.warn("Physics JNI is unavailable; skip runtime physics config sync.", error);
         }

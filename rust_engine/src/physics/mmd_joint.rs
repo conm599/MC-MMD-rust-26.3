@@ -51,8 +51,22 @@ impl MmdJointData {
 
         // frameA = rbA_initialTransform.inverse() * jointTransform
         // frameB = rbB_initialTransform.inverse() * jointTransform
-        let frame_a = rb_a_initial_transform.inverse() * joint_transform;
-        let frame_b = rb_b_initial_transform.inverse() * joint_transform;
+        let inv_a = if rb_a_initial_transform.is_finite()
+            && rb_a_initial_transform.determinant().abs() > 1e-8
+        {
+            rb_a_initial_transform.inverse()
+        } else {
+            Mat4::IDENTITY
+        };
+        let inv_b = if rb_b_initial_transform.is_finite()
+            && rb_b_initial_transform.determinant().abs() > 1e-8
+        {
+            rb_b_initial_transform.inverse()
+        } else {
+            Mat4::IDENTITY
+        };
+        let frame_a = inv_a * joint_transform;
+        let frame_b = inv_b * joint_transform;
 
         // 创建 Bullet3 6DOF 弹簧约束
         let constraint = BulletConstraint::new_6dof_spring(rb_a, rb_b, frame_a, frame_b, true);

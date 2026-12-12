@@ -146,12 +146,21 @@ fn remap_extensions_to_runtime_bones(
     extensions
 }
 
-/// 从 gltf::import 已解码的图片数据写入 PNG 临时文件，返回绝对路径数组
-fn extract_textures(model_dir: &Path, images: &[gltf::image::Data]) -> Vec<String> {
+static VRM_TEX_BATCH_COUNTER: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+/// 从 gltf::import 已解码的图片数据写入 PNG 临时文件，返回绝对路径与待清理路径列表
+fn extract_textures(
+    model_dir: &Path,
+    images: &[gltf::image::Data],
+) -> (Vec<String>, Vec<std::path::PathBuf>) {
     let mut paths = Vec::new();
+    let mut temp_files = Vec::new();
+    let batch_id = VRM_TEX_BATCH_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
 
     for (i, img_data) in images.iter().enumerate() {
-        let filename = format!(".vrm_tex_{}.png", i);
+        let filename = format!(".vrm_tex_{}_{}_{}.png", pid, batch_id, i);
         let full_path = model_dir.join(&filename);
 
         let result = (|| -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -183,6 +192,7 @@ fn extract_textures(model_dir: &Path, images: &[gltf::image::Data]) -> Vec<Strin
                     img_data.height
                 );
                 paths.push(full_path.to_string_lossy().replace('\\', "/"));
+                temp_files.push(full_path);
             }
             Err(e) => {
                 log::warn!("纹理写入失败 {}: {}", filename, e);
@@ -191,7 +201,7 @@ fn extract_textures(model_dir: &Path, images: &[gltf::image::Data]) -> Vec<Strin
         }
     }
 
-    paths
+    (paths, temp_files)
 }
 
 /// 加载 VRM 模型，转换为 MmdModel 复用现有渲染管线
@@ -230,7 +240,7 @@ pub fn load_vrm_with_extensions<P: AsRef<Path>>(path: P) -> Result<LoadedVrmMode
 
     let (materials, _placeholder_paths) = vrm_material::convert_materials(&document, &vrm_ext);
 
-    let texture_paths = extract_textures(model_dir, &images);
+    let (texture_paths, temp_texture_files) = extract_textures(model_dir, &images);
 
     let morph_manager = vrm_morph::convert_morph_targets(
         &mesh.morph_targets,
@@ -258,6 +268,7 @@ pub fn load_vrm_with_extensions<P: AsRef<Path>>(path: P) -> Result<LoadedVrmMode
     model.materials = materials;
     model.submeshes = mesh.submeshes;
     model.texture_paths = texture_paths;
+    model.temp_texture_files = temp_texture_files;
     model.rigid_bodies = Vec::new();
     model.joints = Vec::new();
     model.update_positions = update_positions;

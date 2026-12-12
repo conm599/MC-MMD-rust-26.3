@@ -1,26 +1,46 @@
 package com.shiroha.mmdskin.fabric.register;
 
+import com.shiroha.mmdskin.distrib.ModelDistributionManifest;
 import com.shiroha.mmdskin.distrib.ModelDistributionService;
 import com.shiroha.mmdskin.fabric.network.MmdSkinPayload;
 import com.shiroha.mmdskin.fabric.stage.FabricStageSessionRegistry;
+import com.shiroha.mmdskin.player.sync.ViewpointSyncState;
 import com.shiroha.mmdskin.ui.network.NetworkOpCode;
 import com.shiroha.mmdskin.ui.network.ServerModelRegistry;
 
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.core.Holder;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Fabric 服务端网络注册
  */
 public class MmdSkinRegisterCommon {
     private static final Logger logger = LogManager.getLogger();
+    private static final Identifier BLOCK_REACH_MODIFIER_ID =
+            Identifier.fromNamespaceAndPath("mmdskin", "model_arm_block_reach");
+    private static final Identifier ENTITY_REACH_MODIFIER_ID =
+            Identifier.fromNamespaceAndPath("mmdskin", "model_arm_entity_reach");
+    private static final ExecutorService DISTRIB_EXECUTOR = Executors.newFixedThreadPool(2, runnable -> {
+        Thread thread = new Thread(runnable, "MMD-ModelDistributor-Worker");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     /**
      * 推送可分发模型清单给玩家。
@@ -74,13 +94,42 @@ public class MmdSkinRegisterCommon {
             // 模型分发：客户端请求某个模型（带断点续传偏移），格式 "模型名|首个未完成的文件相对路径"
             if (opCode == NetworkOpCode.DISTRIB_REQUEST) {
                 String request = payload.stringArg();
-                if (request != null && !request.isEmpty()) {
+                if (request != null && !request.isEmpty() && ModelDistributionService.isEnabled()) {
+                    int separator = request.lastIndexOf('|');
+                    String modelName = separator > 0 ? request.substring(0, separator) : request;
+                    String firstIncompletePath = separator > 0 ? request.substring(separator + 1) : "";
+                    CompletableFuture
+                            .supplyAsync(() -> ModelDistributionService.buildManifest(modelName), DISTRIB_EXECUTOR)
+                            .thenAccept(manifest -> context.server().execute(() -> {
+                                if (manifest == null || player.hasDisconnected()) {
+                                    return;
+                                }
+                                ModelDistributionService.enqueuePreparedModel(
+                                        player, player.getUUID(), manifest, firstIncompletePath);
+                            }))
+                            .exceptionally(error -> {
+                                logger.warn("异步构建模型分发清单失败: {}", modelName, error);
+                                return null;
+                            });
+                }
+                return;
+            }
+
+            if (opCode == NetworkOpCode.VIEWPOINT_SYNC) {
+                ViewpointSyncState.SyncSpec spec =
+                        ViewpointSyncState.parseSyncPayload(payload.stringArg());
+                if (spec != null) {
                     context.server().execute(() -> {
-                        int separator = request.lastIndexOf('|');
-                        String modelName = separator > 0 ? request.substring(0, separator) : request;
-                        String firstIncompletePath = separator > 0 ? request.substring(separator + 1) : "";
-                        ModelDistributionService.enqueueModel(
-                                player, player.getUUID(), modelName, firstIncompletePath);
+                        if (player.hasDisconnected()) {
+                            return;
+                        }
+                        applyPlayerViewpointSync(player, spec);
+                        String ackPayload = spec.reset()
+                                ? ViewpointSyncState.RESET_PAYLOAD
+                                : ViewpointSyncState.encodeSyncPayload(
+                                        spec.viewpointHeight(), spec.reachMultiplier());
+                        ServerPlayNetworking.send(player,
+                                MmdSkinPayload.createString(NetworkOpCode.VIEWPOINT_SYNC, realUUID, ackPayload));
                     });
                 }
                 return;
@@ -119,6 +168,7 @@ public class MmdSkinRegisterCommon {
 
         net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents.DISCONNECT.register(
                 (handler, server) -> {
+                    resetPlayerViewpointAttributes(handler.getPlayer());
                     ServerModelRegistry.onPlayerLeave(handler.getPlayer().getUUID());
                     ModelDistributionService.onPlayerLeave(handler.getPlayer().getUUID());
                     FabricStageSessionRegistry.getInstance().onPlayerDisconnect(server, handler.getPlayer());
@@ -177,5 +227,52 @@ public class MmdSkinRegisterCommon {
                                 opCode, player.getUUID(), payload == null ? new byte[0] : payload));
             }
         });
+    }
+
+    private static void applyPlayerViewpointSync(ServerPlayer player, ViewpointSyncState.SyncSpec spec) {
+        if (player == null || spec == null) {
+            return;
+        }
+        if (spec.reset()) {
+            resetPlayerViewpointAttributes(player);
+            return;
+        }
+        ViewpointSyncState.setServerViewpointHeight(player.getUUID(), spec.viewpointHeight());
+        player.refreshDimensions();
+
+        double reachAmount = spec.reachMultiplier() - 1.0D;
+        updateTransientMultiplier(player, Attributes.BLOCK_INTERACTION_RANGE, BLOCK_REACH_MODIFIER_ID, reachAmount);
+        updateTransientMultiplier(player, Attributes.ENTITY_INTERACTION_RANGE, ENTITY_REACH_MODIFIER_ID, reachAmount);
+    }
+
+    private static void resetPlayerViewpointAttributes(ServerPlayer player) {
+        if (player == null) {
+            return;
+        }
+        ViewpointSyncState.clearServerViewpointHeight(player.getUUID());
+        player.refreshDimensions();
+        removeModifier(player, Attributes.BLOCK_INTERACTION_RANGE, BLOCK_REACH_MODIFIER_ID);
+        removeModifier(player, Attributes.ENTITY_INTERACTION_RANGE, ENTITY_REACH_MODIFIER_ID);
+    }
+
+    private static void updateTransientMultiplier(ServerPlayer player, Holder<Attribute> attribute,
+                                                  Identifier modifierId, double multipliedBaseAmount) {
+        AttributeInstance instance = player.getAttribute(attribute);
+        if (instance == null) {
+            return;
+        }
+        if (!Double.isFinite(multipliedBaseAmount) || Math.abs(multipliedBaseAmount) < 1.0E-4D) {
+            instance.removeModifier(modifierId);
+            return;
+        }
+        instance.addOrUpdateTransientModifier(new AttributeModifier(
+                modifierId, multipliedBaseAmount, AttributeModifier.Operation.ADD_MULTIPLIED_BASE));
+    }
+
+    private static void removeModifier(ServerPlayer player, Holder<Attribute> attribute, Identifier modifierId) {
+        AttributeInstance instance = player.getAttribute(attribute);
+        if (instance != null) {
+            instance.removeModifier(modifierId);
+        }
     }
 }

@@ -47,12 +47,15 @@ public abstract class AbstractMmdSkinConfig implements ConfigManager.IConfigProv
     @Override public boolean isPhysicsJointsEnabled() { return data.physicsJointsEnabled; }
     @Override public boolean isPhysicsKinematicFilter() { return data.physicsKinematicFilter; }
     @Override public boolean isPhysicsDebugLog() { return data.physicsDebugLog; }
+    @Override public boolean isPhysicsArmAvoidanceEnabled() { return data.physicsArmAvoidanceEnabled; }
     @Override public int getMaxPhysicsModelsPerFrame() { return data.maxPhysicsModelsPerFrame; }
     @Override public float getPhysicsLodMaxDistance() { return data.physicsLodMaxDistance; }
 
     @Override public boolean isFirstPersonModelEnabled() { return data.firstPersonModelEnabled; }
     @Override public float getFirstPersonCameraForwardOffset() { return data.firstPersonCameraForwardOffset; }
     @Override public float getFirstPersonCameraVerticalOffset() { return data.firstPersonCameraVerticalOffset; }
+    @Override public boolean isModelHeightArmReachEnabled() { return data.modelHeightArmReachEnabled; }
+    @Override public void setModelHeightArmReachEnabled(boolean enabled) { data.modelHeightArmReachEnabled = enabled; }
 
     @Override public boolean isRagdollEnabled() { return data.ragdollEnabled; }
     @Override public String getCorpseKeepMode() { return data.corpseKeepMode; }

@@ -48,6 +48,9 @@ impl VrmModelRuntimeState {
     }
 
     pub(crate) fn apply_inputs(&mut self, model: &mut MmdModel) {
+        if self.input.tracking.is_none() {
+            return;
+        }
         self.control_rig.apply_tracking(
             model,
             self.input.tracking,
@@ -119,5 +122,46 @@ impl VrmModelRuntimeState {
         } else {
             snapshot.mirror_visible_materials
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        FirstPersonConfig, HumanoidMapping, SpringBoneData, VrmExpressions, VrmExtensions,
+        VrmVersion,
+    };
+    use crate::vr::{VrTrackedPose, VrTrackingFrame};
+
+    #[test]
+    fn apply_inputs_should_preserve_vr_state_when_tracking_is_none() {
+        let mut model = MmdModel::new();
+        model.set_vrm(true);
+        let extensions = VrmExtensions {
+            version: VrmVersion::V1_0,
+            humanoid: HumanoidMapping::default(),
+            expressions: VrmExpressions::default(),
+            mtoon_materials: Vec::new(),
+            spring_bones: SpringBoneData::default(),
+            first_person: FirstPersonConfig::default(),
+            look_at: None,
+            node_constraints: Vec::new(),
+        };
+        let mut state = VrmModelRuntimeState::new(&mut model, extensions);
+        model.set_vr_enabled(true);
+        model.set_vr_tracking_frame(Some(VrTrackingFrame {
+            head: VrTrackedPose::default(),
+            right_palm: VrTrackedPose::default(),
+            left_palm: VrTrackedPose::default(),
+            arm_ik_calibration: Default::default(),
+            body_calibration: Default::default(),
+        }));
+
+        state.input.tracking = None;
+        state.apply_inputs(&mut model);
+
+        assert!(model.is_vr_enabled());
+        assert!(model.has_vr_tracking_frame());
     }
 }

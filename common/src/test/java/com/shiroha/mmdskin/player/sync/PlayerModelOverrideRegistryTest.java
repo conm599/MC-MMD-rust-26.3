@@ -86,6 +86,16 @@ class PlayerModelOverrideRegistryTest {
     }
 
     @Test
+    void shouldRemoveByUuidEvenWhenCurrentPlayerNameDiffers() {
+        PlayerModelOverrideRegistry.setOverride("OldName", ALICE_UUID, "ModelA");
+
+        PlayerModelOverrideRegistry.removeOverride("RenamedLocalPlayer", ALICE_UUID);
+
+        assertNull(PlayerModelOverrideRegistry.findOverride("RenamedLocalPlayer", ALICE_UUID));
+        assertNull(PlayerModelOverrideRegistry.findOverride("OldName", ALICE_UUID));
+    }
+
+    @Test
     void shouldStoreOfflineOverrideWithoutUuid() {
         PlayerModelOverrideRegistry.setOverride("Ghost", null, "ModelB");
 

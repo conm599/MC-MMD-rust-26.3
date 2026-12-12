@@ -29,6 +29,8 @@ pub use vrm_extensions::{
     SpringBoneData, SpringBoneJoint, SpringBoneSpring, VrmExpressionClip, VrmExpressions,
     VrmExtensions, VrmVersion,
 };
+#[cfg(test)]
+pub(crate) use vrm_extensions::HumanoidMapping;
 pub use vrm_loader::{load_vrm, load_vrm_with_extensions, LoadedVrmModel};
 pub(crate) use vrm_morph::vrm_expression_to_mmd;
 

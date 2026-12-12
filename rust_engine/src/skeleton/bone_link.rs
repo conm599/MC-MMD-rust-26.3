@@ -111,6 +111,9 @@ pub struct BoneLink {
     /// 逆绑定矩阵（用于蒙皮）
     pub inverse_init: Mat4,
 
+    /// 初始全局矩阵（inverse_init 的逆，过渡混合回写 local_to_world 用）
+    pub(crate) bind_global: Mat4,
+
     /// IK 配置
     pub ik_config: Option<IkConfig>,
 
@@ -178,6 +181,7 @@ impl BoneLink {
             initial_position: Vec3::ZERO,
             body_shift: Vec3::ZERO,
             inverse_init: Mat4::IDENTITY,
+            bind_global: Mat4::IDENTITY,
             ik_config: None,
             append_config: None,
             fixed_axis: Vec3::Z,

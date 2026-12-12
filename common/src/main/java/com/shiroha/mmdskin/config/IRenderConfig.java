@@ -37,6 +37,10 @@ public interface IRenderConfig {
 
     default float getFirstPersonCameraVerticalOffset() { return 0.0f; }
 
+    default boolean isModelHeightArmReachEnabled() { return false; }
+
+    default void setModelHeightArmReachEnabled(boolean enabled) {}
+
     default boolean isDebugHudEnabled() { return false; }
 
     default int getTextureCacheBudgetMB() { return 256; }

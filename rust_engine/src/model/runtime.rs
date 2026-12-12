@@ -122,6 +122,7 @@ pub struct MmdModel {
     pub materials: Vec<MmdMaterial>,
     pub submeshes: Vec<SubMesh>,
     pub texture_paths: Vec<String>,
+    pub(crate) temp_texture_files: Vec<std::path::PathBuf>,
     pub rigid_bodies: Vec<mmd::pmx::rigid_body::RigidBody>,
     pub joints: Vec<mmd::pmx::joint::Joint>,
 
@@ -275,6 +276,9 @@ pub struct MmdModel {
     transition_duration: f32,
     /// 是否正在过渡
     is_transitioning: bool,
+
+    // ======== 手臂自动避让 ========
+    arm_avoidance: crate::physics::arm_avoidance::ArmAvoidanceState,
 }
 
 impl MmdModel {
@@ -288,6 +292,7 @@ impl MmdModel {
             materials: Vec::new(),
             submeshes: Vec::new(),
             texture_paths: Vec::new(),
+            temp_texture_files: Vec::new(),
             rigid_bodies: Vec::new(),
             joints: Vec::new(),
             update_positions: Vec::new(),
@@ -352,6 +357,7 @@ impl MmdModel {
             transition_progress: 0.0,
             transition_duration: 0.0,
             is_transitioning: false,
+            arm_avoidance: crate::physics::arm_avoidance::ArmAvoidanceState::new(),
             first_person_enabled: false,
             head_bone_index: None,
             head_submesh_flags: Vec::new(),
@@ -494,6 +500,9 @@ impl MmdModel {
         let mut head_materials = HashSet::new();
         let mut body_materials = HashSet::new();
         for (index, submesh) in self.submeshes.iter().enumerate() {
+            if submesh.index_count == 0 {
+                continue;
+            }
             let material_id = submesh.material_id.max(0) as usize;
             if index < self.head_submesh_flags.len() && self.head_submesh_flags[index] {
                 head_materials.insert(material_id);
@@ -665,52 +674,48 @@ impl MmdModel {
     // ========== 第一人称模式 ==========
 
     /// 初始化头部检测（模型加载后调用一次）
-    /// 基于顶点位置判断：颈部骨骼 Y 坐标以上的子网格标记为头部
+    /// 基于「頭/首」骨骼子树与顶点权重判定头部/颈部，明确排除肩部、手臂和躯干子树，
+    /// 仅对无有效骨骼权重的顶点回退到 `position.y >= head_bone_y`。
     pub fn init_head_detection(&mut self) {
         if self.head_detection_initialized {
             return;
         }
         self.head_detection_initialized = true;
 
-        // 1. 查找头部骨骼（眼睛骨骼 fallback 用）
+        // 1. 查找头部与颈部骨骼
         let head_names = ["頭", "head", "Head", "あたま"];
-        self.head_bone_index = None;
-        for name in &head_names {
-            if let Some(idx) = self.bone_manager.find_bone_by_name(name) {
-                self.head_bone_index = Some(idx);
-                break;
-            }
-        }
+        self.head_bone_index = head_names
+            .iter()
+            .find_map(|name| self.bone_manager.find_bone_by_name(name));
 
-        // 2. 确定颈部分界线 Y 坐标（优先颈部骨骼，fallback 到头部骨骼）
         let neck_names = ["首", "neck", "Neck"];
-        let mut neck_y: Option<f32> = None;
-        for name in &neck_names {
-            if let Some(idx) = self.bone_manager.find_bone_by_name(name) {
-                if let Some(bone) = self.bone_manager.get_bone(idx) {
-                    neck_y = Some(bone.initial_position.y);
-                    log::info!(
-                        "第一人称分界线: 使用颈部骨骼 '{}' Y={:.2}",
-                        name,
-                        bone.initial_position.y
-                    );
-                }
-                break;
-            }
-        }
-        if neck_y.is_none() {
-            if let Some(idx) = self.head_bone_index {
-                if let Some(bone) = self.bone_manager.get_bone(idx) {
-                    neck_y = Some(bone.initial_position.y);
-                    log::info!(
-                        "第一人称分界线: 颈部骨骼未找到，fallback 到头部骨骼 Y={:.2}",
-                        bone.initial_position.y
-                    );
-                }
-            }
-        }
+        let neck_bone_index = neck_names
+            .iter()
+            .find_map(|name| self.bone_manager.find_bone_by_name(name));
 
-        let cutoff_y = match neck_y {
+        let head_y = self
+            .head_bone_index
+            .and_then(|idx| self.bone_manager.get_bone(idx))
+            .map(|bone| {
+                log::info!(
+                    "第一人称头部骨骼 '{}' Y={:.2}",
+                    bone.name,
+                    bone.initial_position.y
+                );
+                bone.initial_position.y
+            });
+        let neck_y = neck_bone_index
+            .and_then(|idx| self.bone_manager.get_bone(idx))
+            .map(|bone| {
+                log::info!(
+                    "第一人称分界线: 使用颈部骨骼 '{}' Y={:.2}",
+                    bone.name,
+                    bone.initial_position.y
+                );
+                bone.initial_position.y
+            });
+
+        let cutoff_y = match neck_y.or(head_y) {
             Some(y) => y,
             None => {
                 log::warn!("颈部/头部骨骼均未找到，第一人称头部隐藏不可用");
@@ -722,20 +727,143 @@ impl MmdModel {
             }
         };
         self.head_cutoff_y = Some(cutoff_y);
+        let fallback_y = head_y.or(neck_y);
 
-        // 3. 头部顶点掩码（三角形级隐藏的基础）
-        //
-        // 判据用**静止姿势**的顶点 Y（vertices 里是 PMX 原始坐标，不会被动画/物理改写），
-        // 阈值与上面子网格判定用的是同一个脖子分界线，保证两条路径口径一致。
-        // 动画后的坐标不能用来判定：模型播放动作时头会上下移动，
-        // 用动画坐标会让掩码随动作漂移，甚至把身体判成头。
-        self.head_vertex_mask = self
-            .vertices
-            .iter()
-            .map(|vertex| vertex.position.y >= cutoff_y)
-            .collect();
+        // 2. 构建头部+颈部骨骼集合，并显式排除肩部/手臂/躯干子树
+        //    注意：标准骨架中「上半身/上半身2 -> 首 -> 頭」，所以收集头部+颈部子树时
+        //    只沿「頭/首」向下遍历并在遇到肩/臂/躯干骨骼时停下，再把肩/臂/躯干子树从排除集合中扣除头颈节点。
+        const EXCLUDED_SUBTREE_ROOTS: &[&str] = &[
+            "左肩", "右肩", "左肩P", "右肩P", "左肩C", "右肩C",
+            "左鎖骨", "右鎖骨",
+            "左腕", "右腕", "左ひじ", "右ひじ", "左手首", "右手首",
+            "上半身", "上半身2", "上半身3", "下半身",
+            "leftShoulder", "rightShoulder", "leftUpperArm", "rightUpperArm",
+            "leftLowerArm", "rightLowerArm", "leftHand", "rightHand",
+            "chest", "upperChest", "spine", "hips",
+            "LeftShoulder", "RightShoulder", "LeftUpperArm", "RightUpperArm",
+            "LeftLowerArm", "RightLowerArm", "LeftHand", "RightHand",
+            "Chest", "UpperChest", "Spine", "Hips",
+        ];
 
-        // 4. 对每个子网格，按顶点位置判断是否在脖子以上
+        let mut stop_roots = HashSet::new();
+        for name in EXCLUDED_SUBTREE_ROOTS {
+            if let Some(idx) = self.bone_manager.find_bone_by_name(name) {
+                stop_roots.insert(idx);
+            }
+        }
+        if let Some(idx) = self.head_bone_index {
+            stop_roots.remove(&idx);
+        }
+        if let Some(idx) = neck_bone_index {
+            stop_roots.remove(&idx);
+        }
+
+        let mut head_neck_bones = HashSet::new();
+        let mut queue = Vec::new();
+        if let Some(idx) = neck_bone_index {
+            queue.push(idx);
+        }
+        if let Some(idx) = self.head_bone_index {
+            queue.push(idx);
+        }
+        while let Some(idx) = queue.pop() {
+            if stop_roots.contains(&idx) || !head_neck_bones.insert(idx) {
+                continue;
+            }
+            for &child in self.bone_manager.children_of(idx) {
+                queue.push(child);
+            }
+        }
+
+        let mut excluded_bones = HashSet::new();
+        for &root_idx in &stop_roots {
+            excluded_bones.extend(self.bone_manager.collect_descendants(root_idx));
+        }
+        excluded_bones.retain(|idx| !head_neck_bones.contains(idx));
+
+        // 3. 头部顶点掩码（三角形级隐藏的基础）：按骨骼权重判定
+        let bone_count = self.bone_manager.bone_count();
+        let mut vertex_head_weights = Vec::with_capacity(self.vertices.len());
+        let mut vertex_excluded_weights = Vec::with_capacity(self.vertices.len());
+        let mut vertex_total_weights = Vec::with_capacity(self.vertices.len());
+
+        self.head_vertex_mask = Vec::with_capacity(self.vertices.len());
+        for (vi, vertex) in self.vertices.iter().enumerate() {
+            let mut total_weight = 0.0_f32;
+            let mut head_neck_weight = 0.0_f32;
+            let mut excluded_weight = 0.0_f32;
+            let mut unique_bones: [Option<(usize, f32)>; 4] = [None; 4];
+
+            if let Some(weight) = self.weights.get(vi) {
+                let pairs: [(i32, f32); 4] = match weight {
+                    VertexWeight::Bdef1 { bone } => [(*bone, 1.0), (-1, 0.0), (-1, 0.0), (-1, 0.0)],
+                    VertexWeight::Bdef2 { bones, weight }
+                    | VertexWeight::Sdef { bones, weight, .. } => {
+                        let w0 = if weight.is_finite() { *weight } else { 0.0 };
+                        [(bones[0], w0), (bones[1], 1.0 - w0), (-1, 0.0), (-1, 0.0)]
+                    }
+                    VertexWeight::Bdef4 { bones, weights }
+                    | VertexWeight::Qdef { bones, weights } => [
+                        (bones[0], weights[0]),
+                        (bones[1], weights[1]),
+                        (bones[2], weights[2]),
+                        (bones[3], weights[3]),
+                    ],
+                };
+
+                for (bone_id, w) in pairs {
+                    if bone_id < 0 || !w.is_finite() || w <= 0.0 {
+                        continue;
+                    }
+                    let bone_idx = bone_id as usize;
+                    if bone_idx >= bone_count {
+                        continue;
+                    }
+                    total_weight += w;
+                    if head_neck_bones.contains(&bone_idx) {
+                        head_neck_weight += w;
+                    }
+                    if excluded_bones.contains(&bone_idx) {
+                        excluded_weight += w;
+                    }
+                    for slot in &mut unique_bones {
+                        match slot {
+                            Some((existing_idx, existing_w)) if *existing_idx == bone_idx => {
+                                *existing_w += w;
+                                break;
+                            }
+                            None => {
+                                *slot = Some((bone_idx, w));
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
+            let dominant_is_head = unique_bones
+                .into_iter()
+                .flatten()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .is_some_and(|(bone_idx, _)| head_neck_bones.contains(&bone_idx));
+
+            let is_head_vertex = if total_weight <= 1e-5 {
+                fallback_y.is_some_and(|y| vertex.position.y >= y)
+            } else {
+                head_neck_weight > excluded_weight
+                    && (head_neck_weight > 0.5 * total_weight
+                        || (dominant_is_head && excluded_weight <= 1e-5))
+            };
+
+            self.head_vertex_mask.push(is_head_vertex);
+            vertex_head_weights.push(head_neck_weight);
+            vertex_excluded_weights.push(excluded_weight);
+            vertex_total_weights.push(total_weight);
+        }
+
+        // 4. 对每个子网格，仅将纯头部/脸部/头发材质标记为整块隐藏（>90% 头颈顶点且肩/躯干权重 <5%），
+        //    身体+肩+颈共用材质保持 false，交由三角形级过滤精确裁剪。
         self.head_submesh_flags = Vec::with_capacity(self.submeshes.len());
 
         for submesh in &self.submeshes {
@@ -747,8 +875,10 @@ impl MmdModel {
                 continue;
             }
 
-            let mut above_count: usize = 0;
+            let mut head_count: usize = 0;
             let mut total_count: usize = 0;
+            let mut submesh_excluded_weight = 0.0_f32;
+            let mut submesh_total_weight = 0.0_f32;
 
             for idx_offset in 0..count {
                 let index_pos = begin + idx_offset;
@@ -761,17 +891,24 @@ impl MmdModel {
                 }
 
                 total_count += 1;
-                if self.vertices[vertex_idx].position.y >= cutoff_y {
-                    above_count += 1;
+                if self.head_vertex_mask[vertex_idx] {
+                    head_count += 1;
                 }
+                submesh_excluded_weight += vertex_excluded_weights[vertex_idx];
+                submesh_total_weight += vertex_total_weights[vertex_idx];
             }
 
-            let ratio = if total_count > 0 {
-                above_count as f32 / total_count as f32
+            let head_ratio = if total_count > 0 {
+                head_count as f32 / total_count as f32
             } else {
                 0.0
             };
-            let is_head = ratio > 0.5;
+            let excluded_ratio = if submesh_total_weight > 1e-5 {
+                submesh_excluded_weight / submesh_total_weight
+            } else {
+                0.0
+            };
+            let is_head = total_count > 0 && head_ratio > 0.90 && excluded_ratio < 0.05;
             self.head_submesh_flags.push(is_head);
 
             let mat_name = self
@@ -781,17 +918,19 @@ impl MmdModel {
                 .unwrap_or("?");
             if is_head {
                 log::info!(
-                    "  [HEAD] submesh={}, material={}, 脖子以上顶点={:.1}%",
+                    "  [HEAD] submesh={}, material={}, 头颈顶点={:.1}%, 排除权重={:.1}%",
                     self.head_submesh_flags.len() - 1,
                     mat_name,
-                    ratio * 100.0
+                    head_ratio * 100.0,
+                    excluded_ratio * 100.0
                 );
-            } else if ratio > 0.1 {
+            } else if head_ratio > 0.1 {
                 log::info!(
-                    "  [BODY] submesh={}, material={}, 脖子以上顶点={:.1}%",
+                    "  [BODY] submesh={}, material={}, 头颈顶点={:.1}%, 排除权重={:.1}%",
                     self.head_submesh_flags.len() - 1,
                     mat_name,
-                    ratio * 100.0
+                    head_ratio * 100.0,
+                    excluded_ratio * 100.0
                 );
             }
         }
@@ -1486,7 +1625,7 @@ impl MmdModel {
             // 简单的矩阵线性插值（LERP），避免分解失败导致的拉扯
             // 对于蒙皮矩阵，直接插值通常比分解更稳定
             let blended_mat = Self::lerp_matrix(old_mat, new_mat, smooth_t);
-            self.bone_manager.set_skinning_matrix(i, blended_mat);
+            self.bone_manager.apply_blended_skinning_matrix(i, blended_mat);
         }
     }
 
@@ -2151,6 +2290,18 @@ impl MmdModel {
             self.end_physics_update();
         }
 
+        if !self.is_vrm && !self.vr_enabled && self.ragdoll.is_none() {
+            let arm_avoidance_enabled = crate::physics::config::get_config().arm_avoidance_enabled;
+            self.arm_avoidance.solve(
+                &mut self.bone_manager,
+                &self.rigid_bodies,
+                arm_avoidance_enabled,
+                elapsed,
+            );
+        } else {
+            self.arm_avoidance.reset_smoothing();
+        }
+
         self.end_animation();
 
         self.with_vrm_runtime_state(|model, runtime_state| {
@@ -2275,11 +2426,14 @@ impl MmdModel {
             return;
         };
         // 世界 → 模型局部（R^T·v，R 与 set_model_position_and_yaw 的旋转一致）
+        if !vx.is_finite() || !vy.is_finite() || !vz.is_finite() || !yaw.is_finite() {
+            return;
+        }
         let cos_y = yaw.cos();
         let sin_y = yaw.sin();
         let lx = cos_y * vx + sin_y * vz;
         let lz = -sin_y * vx + cos_y * vz;
-        let scale = if world_to_model_scale.abs() > 1e-6 {
+        let scale = if world_to_model_scale.is_finite() && world_to_model_scale > 1e-6 {
             world_to_model_scale
         } else {
             0.09
@@ -2431,6 +2585,11 @@ impl MmdModel {
 
     pub fn is_vr_enabled(&self) -> bool {
         self.vr_enabled
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_vr_tracking_frame(&self) -> bool {
+        self.vr_tracking_frame.is_some()
     }
 
     pub(crate) fn set_vr_tracking_frame(&mut self, frame: Option<VrTrackingFrame>) {
@@ -2746,6 +2905,18 @@ fn java_tracked_pose_from_slice(values: &[f32]) -> TrackedPose {
             Quat::IDENTITY
         },
         valid,
+    }
+}
+
+impl Drop for MmdModel {
+    fn drop(&mut self) {
+        for path in &self.temp_texture_files {
+            if let Err(err) = std::fs::remove_file(path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    log::debug!("清理 VRM 临时纹理 {:?} 失败: {}", path, err);
+                }
+            }
+        }
     }
 }
 
@@ -3180,5 +3351,145 @@ mod tests {
             .expect("topology should build");
         assert_eq!(restored.indices.len(), 6);
         assert_eq!(restored.draws.len(), 2);
+    }
+
+    #[test]
+    fn head_detection_should_not_hide_high_shoulder_or_arm_vertices_or_shared_material() {
+        let vertex = |y: f32| RuntimeVertex {
+            position: Vec3::new(0.0, y, 0.0),
+            normal: Vec3::Y,
+            uv: Vec2::ZERO,
+        };
+        let mut model = MmdModel::new();
+        // 0..3: 肩膀/手臂顶点（即使 Y >= neck_y 也不应隐藏）
+        // 3..6: 同材质下的头部/头发子骨骼顶点（应隐藏）
+        // 6..9: 独立纯脸部材质顶点（应整块隐藏）
+        model.vertices = vec![
+            vertex(11.0),
+            vertex(13.0),
+            vertex(14.0),
+            vertex(13.5),
+            vertex(14.5),
+            vertex(15.5),
+            vertex(13.0),
+            vertex(14.0),
+            vertex(15.0),
+        ];
+        model.update_positions = model.vertices.iter().map(|v| v.position).collect();
+        model.update_normals = model.vertices.iter().map(|v| v.normal).collect();
+        model.update_uvs = model.vertices.iter().map(|v| v.uv).collect();
+        model.indices = vec![0, 1, 2, 3, 4, 5, 6, 7, 8];
+        // 骨骼: 0=上半身2, 1=首(y=10), 2=頭(y=12), 3=前髪(parent=2), 4=左肩(y=10.5, parent=0), 5=左腕(y=10.5, parent=4)
+        let mut chest = BoneLink::new("上半身2".to_string());
+        chest.initial_position = Vec3::new(0.0, 8.0, 0.0);
+        chest.parent_index = -1;
+        model.bone_manager.add_bone(chest);
+
+        let mut neck = BoneLink::new("首".to_string());
+        neck.initial_position = Vec3::new(0.0, 10.0, 0.0);
+        neck.parent_index = 0;
+        model.bone_manager.add_bone(neck);
+
+        let mut head = BoneLink::new("頭".to_string());
+        head.initial_position = Vec3::new(0.0, 12.0, 0.0);
+        head.parent_index = 1;
+        model.bone_manager.add_bone(head);
+
+        let mut hair = BoneLink::new("前髪".to_string());
+        hair.initial_position = Vec3::new(0.0, 13.0, 0.5);
+        hair.parent_index = 2;
+        model.bone_manager.add_bone(hair);
+
+        let mut shoulder = BoneLink::new("左肩".to_string());
+        shoulder.initial_position = Vec3::new(1.0, 10.5, 0.0);
+        shoulder.parent_index = 0;
+        model.bone_manager.add_bone(shoulder);
+
+        let mut arm = BoneLink::new("左腕".to_string());
+        arm.initial_position = Vec3::new(2.0, 10.5, 0.0);
+        arm.parent_index = 4;
+        model.bone_manager.add_bone(arm);
+
+        model.bone_manager.build_hierarchy();
+
+        model.weights = vec![
+            VertexWeight::Bdef1 { bone: 4 },
+            VertexWeight::Bdef2 {
+                bones: [4, 5],
+                weight: 0.5,
+            },
+            VertexWeight::Bdef4 {
+                bones: [1, 4, 0, 0],
+                weights: [0.4, 0.3, 0.3, 0.0],
+            },
+            VertexWeight::Bdef1 { bone: 3 },
+            VertexWeight::Bdef2 {
+                bones: [2, 1],
+                weight: 0.6,
+            },
+            VertexWeight::Sdef {
+                bones: [2, 3],
+                weight: 0.5,
+                c: Vec3::ZERO,
+                r0: Vec3::ZERO,
+                r1: Vec3::ZERO,
+            },
+            VertexWeight::Bdef1 { bone: 2 },
+            VertexWeight::Bdef1 { bone: 2 },
+            VertexWeight::Bdef1 { bone: 3 },
+        ];
+        model.materials = vec![MmdMaterial::default(), MmdMaterial::default()];
+        // submesh 0 是“身体+肩+部分头部”共用材质 0；submesh 1 是纯脸部材质 1
+        model.submeshes = vec![SubMesh::new(0, 6, 0), SubMesh::new(6, 3, 1)];
+        model.init_material_visibility();
+
+        model.init_head_detection();
+
+        assert_eq!(
+            model.head_vertex_mask,
+            vec![false, false, false, true, true, true, true, true, true]
+        );
+        // 共用材质 0 绝不整块隐藏，纯头部材质 1 整块隐藏
+        assert_eq!(model.head_submesh_flags, vec![false, true]);
+
+        model.set_first_person_mode(true);
+        assert!(model.is_material_visible(0));
+        assert!(!model.is_material_visible(1));
+        let filter = model.cpu_head_filter().expect("cpu head filter");
+        assert_eq!(filter.indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn head_detection_should_fallback_to_head_bone_y_for_weightless_vertices() {
+        let vertex = |y: f32| RuntimeVertex {
+            position: Vec3::new(0.0, y, 0.0),
+            normal: Vec3::Y,
+            uv: Vec2::ZERO,
+        };
+        let mut model = MmdModel::new();
+        model.vertices = vec![vertex(10.5), vertex(12.5)];
+        model.weights = vec![
+            VertexWeight::Bdef1 { bone: -1 },
+            VertexWeight::Bdef4 {
+                bones: [-1, -1, -1, -1],
+                weights: [0.0; 4],
+            },
+        ];
+
+        let mut neck = BoneLink::new("首".to_string());
+        neck.initial_position = Vec3::new(0.0, 10.0, 0.0);
+        neck.parent_index = -1;
+        model.bone_manager.add_bone(neck);
+
+        let mut head = BoneLink::new("頭".to_string());
+        head.initial_position = Vec3::new(0.0, 12.0, 0.0);
+        head.parent_index = 0;
+        model.bone_manager.add_bone(head);
+        model.bone_manager.build_hierarchy();
+
+        model.init_head_detection();
+
+        // 无有效骨骼权重的顶点只回退到 head_bone_y (12.0)，不用 neck_y (10.0)
+        assert_eq!(model.head_vertex_mask, vec![false, true]);
     }
 }

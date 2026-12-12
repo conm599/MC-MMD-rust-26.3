@@ -163,6 +163,9 @@ impl MorphManager {
     }
 
     pub fn set_morph_weight(&mut self, index: usize, weight: f32) {
+        if !weight.is_finite() {
+            return;
+        }
         if let Some(morph) = self.morphs.get_mut(index) {
             morph.set_weight(weight);
         }
@@ -201,7 +204,7 @@ impl MorphManager {
 
         for morph_idx in 0..self.morphs.len() {
             let weight = self.morphs[morph_idx].weight;
-            if weight.abs() <= MORPH_WEIGHT_EPSILON {
+            if !weight.is_finite() || weight.abs() <= MORPH_WEIGHT_EPSILON {
                 continue;
             }
             apply_single_morph(
@@ -220,7 +223,7 @@ impl MorphManager {
     /// 计算所有 Morph 的有效权重（递归展开 Group/Flip），写入外部缓冲区
     pub fn compute_effective_weights_into(&self, out: &mut [f32]) {
         for (i, morph) in self.morphs.iter().enumerate() {
-            if morph.weight.abs() > MORPH_WEIGHT_EPSILON {
+            if morph.weight.is_finite() && morph.weight.abs() > MORPH_WEIGHT_EPSILON {
                 accumulate_effective_weight(&self.morphs, i, morph.weight, out, 0);
             }
         }
@@ -246,7 +249,10 @@ fn accumulate_effective_weight(
     out: &mut [f32],
     depth: u32,
 ) {
-    if depth > MAX_GROUP_MORPH_DEPTH || effective_weight.abs() < MORPH_WEIGHT_EPSILON {
+    if depth > MAX_GROUP_MORPH_DEPTH
+        || !effective_weight.is_finite()
+        || effective_weight.abs() < MORPH_WEIGHT_EPSILON
+    {
         return;
     }
     let morph = match morphs.get(morph_idx) {
@@ -308,7 +314,10 @@ fn apply_single_morph(
     positions: &mut [Vec3],
     depth: u32,
 ) {
-    if depth > MAX_GROUP_MORPH_DEPTH || effective_weight.abs() < MORPH_WEIGHT_EPSILON {
+    if depth > MAX_GROUP_MORPH_DEPTH
+        || !effective_weight.is_finite()
+        || effective_weight.abs() < MORPH_WEIGHT_EPSILON
+    {
         return;
     }
 
@@ -421,13 +430,17 @@ fn apply_bone_morph(
                 offset.rotation.w,
             )
         };
-        let rotation = glam::Quat::from_xyzw(
+        let raw_rot = glam::Quat::from_xyzw(
             ox * weight,
             oy * weight,
             oz * weight,
             1.0 - (1.0 - ow) * weight,
-        )
-        .normalize();
+        );
+        let rotation = if raw_rot.is_finite() && raw_rot.length_squared() > 1e-8 {
+            raw_rot.normalize()
+        } else {
+            glam::Quat::IDENTITY
+        };
 
         if let Some(bone) = bone_manager.get_bone_mut(idx) {
             bone.animation_translate += translation;

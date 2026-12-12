@@ -222,7 +222,7 @@ pub struct NodeConstraint {
     pub kind: NodeConstraintKind,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ColliderShape {
     Sphere {
         offset: [f32; 3],
@@ -698,6 +698,24 @@ fn parse_single_node_constraint(target: usize, constraint_ext: &Value) -> Option
     None
 }
 
+const VRM_TO_PMX_SCALE: f32 = 12.5;
+
+fn scale_spring_vec3(v: [f32; 3]) -> [f32; 3] {
+    [
+        if v[0].is_finite() { v[0] * VRM_TO_PMX_SCALE } else { 0.0 },
+        if v[1].is_finite() { v[1] * VRM_TO_PMX_SCALE } else { 0.0 },
+        if v[2].is_finite() { v[2] * VRM_TO_PMX_SCALE } else { 0.0 },
+    ]
+}
+
+fn scale_spring_radius(r: f32) -> f32 {
+    if r.is_finite() && r > 0.0 {
+        r * VRM_TO_PMX_SCALE
+    } else {
+        0.0
+    }
+}
+
 fn parse_spring_bones_0x(vrm: &Value, json_root: &gltf_json::Root) -> SpringBoneData {
     let mut data = SpringBoneData::default();
     let Some(secondary) = vrm.get("secondaryAnimation") else {
@@ -710,11 +728,16 @@ fn parse_spring_bones_0x(vrm: &Value, json_root: &gltf_json::Root) -> SpringBone
             let mut collider_indices = Vec::new();
             if let Some(colliders) = group_value.get("colliders").and_then(Value::as_array) {
                 for collider in colliders {
-                    let offset = parse_vec3_object(collider.get("offset"), [0.0, 0.0, 0.0]);
-                    let radius = collider
-                        .get("radius")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0) as f32;
+                    let offset = scale_spring_vec3(parse_vec3_object(
+                        collider.get("offset"),
+                        [0.0, 0.0, 0.0],
+                    ));
+                    let radius = scale_spring_radius(
+                        collider
+                            .get("radius")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0) as f32,
+                    );
                     let index = data.colliders.len();
                     data.colliders.push(SpringBoneCollider {
                         node,
@@ -746,10 +769,12 @@ fn parse_spring_bones_0x(vrm: &Value, json_root: &gltf_json::Root) -> SpringBone
                 .get("dragForce")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.5) as f32;
-            let hit_radius = group
-                .get("hitRadius")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0) as f32;
+            let hit_radius = scale_spring_radius(
+                group
+                    .get("hitRadius")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+            );
             let center = group
                 .get("center")
                 .and_then(Value::as_i64)
@@ -814,14 +839,27 @@ fn parse_spring_bones_1_0(others: &Map<String, Value>) -> SpringBoneData {
             let node = collider.get("node").and_then(Value::as_u64).unwrap_or(0) as usize;
             let shape = if let Some(sphere) = collider.pointer("/shape/sphere") {
                 ColliderShape::Sphere {
-                    offset: parse_f32_array3(sphere.get("offset"), [0.0, 0.0, 0.0]),
-                    radius: sphere.get("radius").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    offset: scale_spring_vec3(parse_f32_array3(
+                        sphere.get("offset"),
+                        [0.0, 0.0, 0.0],
+                    )),
+                    radius: scale_spring_radius(
+                        sphere.get("radius").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    ),
                 }
             } else if let Some(capsule) = collider.pointer("/shape/capsule") {
                 ColliderShape::Capsule {
-                    offset: parse_f32_array3(capsule.get("offset"), [0.0, 0.0, 0.0]),
-                    tail: parse_f32_array3(capsule.get("tail"), [0.0, 0.0, 0.0]),
-                    radius: capsule.get("radius").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    offset: scale_spring_vec3(parse_f32_array3(
+                        capsule.get("offset"),
+                        [0.0, 0.0, 0.0],
+                    )),
+                    tail: scale_spring_vec3(parse_f32_array3(
+                        capsule.get("tail"),
+                        [0.0, 0.0, 0.0],
+                    )),
+                    radius: scale_spring_radius(
+                        capsule.get("radius").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    ),
                 }
             } else {
                 continue;
@@ -873,11 +911,13 @@ fn parse_spring_bones_1_0(others: &Map<String, Value>) -> SpringBoneData {
                             let node = joint.get("node").and_then(Value::as_u64)? as usize;
                             Some(SpringBoneJoint {
                                 node,
-                                hit_radius: joint
-                                    .get("hitRadius")
-                                    .and_then(Value::as_f64)
-                                    .unwrap_or(0.0)
-                                    as f32,
+                                hit_radius: scale_spring_radius(
+                                    joint
+                                        .get("hitRadius")
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(0.0)
+                                        as f32,
+                                ),
                                 stiffness: joint
                                     .get("stiffness")
                                     .and_then(Value::as_f64)
@@ -1055,6 +1095,8 @@ fn build_node_children_map(json_root: &gltf_json::Root) -> HashMap<usize, Vec<us
 }
 
 fn collect_bone_chain(root: usize, children_map: &HashMap<usize, Vec<usize>>) -> Vec<usize> {
+    let mut visited = HashSet::new();
+    visited.insert(root);
     let mut chain = vec![root];
     let mut current = root;
     loop {
@@ -1064,6 +1106,9 @@ fn collect_bone_chain(root: usize, children_map: &HashMap<usize, Vec<usize>>) ->
         let Some(next) = children.first().copied() else {
             break;
         };
+        if !visited.insert(next) {
+            break;
+        }
         chain.push(next);
         current = next;
     }
@@ -1264,5 +1309,70 @@ mod tests {
                 },
             }
         );
+    }
+
+    #[test]
+    fn parse_spring_bones_should_scale_geometry_by_vrm_to_pmx_scale() {
+        let root: gltf_json::Root = serde_json::from_value(json!({
+            "asset": { "version": "2.0" },
+            "nodes": [{ "children": [1] }, {}]
+        }))
+        .expect("valid glTF root");
+        let vrm0 = json!({
+            "secondaryAnimation": {
+                "colliderGroups": [{
+                    "node": 0,
+                    "colliders": [{ "offset": { "x": 0.1, "y": 0.2, "z": 0.3 }, "radius": 0.05 }]
+                }],
+                "boneGroups": [{
+                    "bones": [0],
+                    "hitRadius": 0.04,
+                    "colliderGroups": [0]
+                }]
+            }
+        });
+        let sb0 = parse_spring_bones_0x(&vrm0, &root);
+        match sb0.colliders[0].shape {
+            ColliderShape::Sphere { offset, radius } => {
+                assert!((offset[0] - 1.25).abs() < 1e-5);
+                assert!((offset[1] - 2.5).abs() < 1e-5);
+                assert!((offset[2] - 3.75).abs() < 1e-5);
+                assert!((radius - 0.625).abs() < 1e-5);
+            }
+            _ => panic!("expected sphere collider"),
+        }
+        assert!((sb0.springs[0].joints[0].hit_radius - 0.5).abs() < 1e-5);
+
+        let mut others = Map::new();
+        others.insert(
+            "VRMC_springBone".to_string(),
+            json!({
+                "colliders": [{
+                    "node": 0,
+                    "shape": {
+                        "capsule": {
+                            "offset": [0.1, 0.0, 0.0],
+                            "tail": [0.0, 0.2, 0.0],
+                            "radius": 0.08
+                        }
+                    }
+                }],
+                "colliderGroups": [{ "colliders": [0] }],
+                "springs": [{
+                    "joints": [{ "node": 0, "hitRadius": 0.02 }],
+                    "colliderGroups": [0]
+                }]
+            }),
+        );
+        let sb1 = parse_spring_bones_1_0(&others);
+        assert_eq!(
+            sb1.colliders[0].shape,
+            ColliderShape::Capsule {
+                offset: [1.25, 0.0, 0.0],
+                tail: [0.0, 2.5, 0.0],
+                radius: 1.0,
+            }
+        );
+        assert_eq!(sb1.springs[0].joints[0].hit_radius, 0.25);
     }
 }

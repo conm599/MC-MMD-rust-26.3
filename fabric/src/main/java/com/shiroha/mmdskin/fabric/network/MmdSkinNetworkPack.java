@@ -5,6 +5,7 @@ import com.shiroha.mmdskin.distrib.ModelDistributionClient;
 import com.shiroha.mmdskin.player.animation.PendingAnimSignalCache;
 import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
 import com.shiroha.mmdskin.player.sync.MorphSyncHelper;
+import com.shiroha.mmdskin.player.sync.PlayerViewpointSyncService;
 import com.shiroha.mmdskin.ui.network.NetworkOpCode;
 import com.shiroha.mmdskin.ui.network.PlayerModelSyncManager;
 import java.nio.charset.StandardCharsets;
@@ -85,6 +86,13 @@ public class MmdSkinNetworkPack {
         }
         if (opCode == NetworkOpCode.STAGE_MULTI) {
             com.shiroha.mmdskin.stage.client.StageClientPacketHandler.getInstance().handle(playerUUID, data);
+            return;
+        }
+        if (opCode == NetworkOpCode.VIEWPOINT_SYNC) {
+            PlayerViewpointSyncService.onServerAck(playerUUID, data);
+            if (playerUUID.equals(mc.player.getUUID())) {
+                mc.player.refreshDimensions();
+            }
             return;
         }
         if (playerUUID.equals(mc.player.getUUID()) || mc.level == null) {

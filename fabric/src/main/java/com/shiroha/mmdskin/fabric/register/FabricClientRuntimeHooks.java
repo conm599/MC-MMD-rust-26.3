@@ -10,8 +10,11 @@ import com.shiroha.mmdskin.config.UIConstants;
 import com.shiroha.mmdskin.debug.client.PerformanceHud;
 import com.shiroha.mmdskin.distrib.ModelDistributionClient;
 import com.shiroha.mmdskin.fabric.network.MmdSkinNetworkPack;
+import com.shiroha.mmdskin.fabric.network.MmdSkinPayload;
 import com.shiroha.mmdskin.fabric.compat.YsmCompat;
+import com.shiroha.mmdskin.player.ragdoll.RagdollManager;
 import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
+import com.shiroha.mmdskin.player.sync.PlayerViewpointSyncService;
 import com.shiroha.mmdskin.stage.application.StageSessionService;
 import com.shiroha.mmdskin.stage.client.camera.MMDCameraController;
 import com.shiroha.mmdskin.stage.client.sync.StageAnimSyncHelper;
@@ -22,6 +25,7 @@ import com.shiroha.mmdskin.ui.network.PlayerModelSyncManager;
 import com.shiroha.mmdskin.ui.wheel.ConfigWheelScreen;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
@@ -143,6 +147,10 @@ final class FabricClientRuntimeHooks {
         MmdClientRenderRuntime.current().tick();
         StageAnimSyncHelper.tickPending();
         BoneSyncManager.tickLocal();
+        PlayerViewpointSyncService.tickClient(
+                minecraft,
+                () -> ClientPlayNetworking.canSend(MmdSkinPayload.TYPE),
+                payload -> MmdSkinNetworkPack.sendToServer(NetworkOpCode.VIEWPOINT_SYNC, player.getUUID(), payload));
         // 模型分发的自动下载扫描（只下半径内玩家正在用的、服务器授权过的模型）
         ModelDistributionClient.tickAutoDownload(minecraft);
 
@@ -178,6 +186,7 @@ final class FabricClientRuntimeHooks {
         if (player == null) {
             return;
         }
+        PlayerViewpointSyncService.onJoin();
 
         String selectedModel = ModelSelectorConfig.getInstance().getPlayerModel(player.getName().getString());
         if (selectedModel != null
@@ -191,6 +200,8 @@ final class FabricClientRuntimeHooks {
     private void onDisconnect() {
         MMDCameraController.getInstance().exitStageMode();
         MmdClientRenderRuntime.current().firstPerson().reset();
+        RagdollManager.getInstance().clearAll();
+        PlayerViewpointSyncService.onDisconnect();
         PlayerModelSyncManager.onDisconnect();
         MmdSkinRendererPlayerHelper.onDisconnect();
         BoneSyncManager.onDisconnect();

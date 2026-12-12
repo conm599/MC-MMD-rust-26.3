@@ -187,6 +187,7 @@ final class StageAssignPanel {
             renderHostMembers(graphics, mouseX, mouseY);
         }
         graphics.disableScissor();
+        graphics.nextStratum();
         drawScrollbar(graphics, listTop, listBottom, memberScroll, maxMemberScroll());
     }
 
@@ -292,6 +293,7 @@ final class StageAssignPanel {
             graphics.text(font, tag, panelX + PANEL_WIDTH - PANEL_PADDING - font.width(tag), y + 4, COLOR_TEXT_MUTED, false);
         }
         graphics.disableScissor();
+        graphics.nextStratum();
         drawScrollbar(graphics, guestMotionTop, guestMotionBottom, motionScroll, maxMotionScroll());
     }
 

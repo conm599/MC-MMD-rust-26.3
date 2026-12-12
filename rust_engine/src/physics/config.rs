@@ -26,6 +26,8 @@ pub struct PhysicsConfig {
     pub kinematic_filter: bool,
     /// 调试日志
     pub debug_log: bool,
+    /// 手臂自动避让（默认关闭：防止手臂/手掌穿入躯干或裙摆刚体）
+    pub arm_avoidance_enabled: bool,
 }
 
 impl Default for PhysicsConfig {
@@ -41,6 +43,7 @@ impl Default for PhysicsConfig {
             joints_enabled: true,
             kinematic_filter: true,
             debug_log: false,
+            arm_avoidance_enabled: false,
         }
     }
 }

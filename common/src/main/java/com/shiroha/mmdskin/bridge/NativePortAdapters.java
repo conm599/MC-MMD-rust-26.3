@@ -313,6 +313,11 @@ public final class NativePortAdapters {
         }
 
         @Override
+        public void setArmAvoidanceEnabled(boolean enabled) {
+            NativeBindings.SetPhysicsArmAvoidanceEnabled(enabled);
+        }
+
+        @Override
         public boolean enterRagdoll(long modelHandle, float[] params) {
             return NativeBindings.RagdollEnable(modelHandle, params);
         }

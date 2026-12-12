@@ -157,6 +157,28 @@ class ConfigDataTest {
         }
     }
 
+    @Test
+    void shouldDefaultModelHeightArmReachToFalseAndToggleThroughConfigManager() {
+        ConfigData data = new ConfigData();
+        assertFalse(data.modelHeightArmReachEnabled);
+
+        try {
+            ConfigManager.init(new AbstractMmdSkinConfig(data) {
+            });
+            assertFalse(ConfigManager.isModelHeightArmReachEnabled());
+
+            ConfigManager.setModelHeightArmReachEnabled(true);
+            assertTrue(data.modelHeightArmReachEnabled);
+            assertTrue(ConfigManager.isModelHeightArmReachEnabled());
+
+            ConfigManager.setModelHeightArmReachEnabled(false);
+            assertFalse(data.modelHeightArmReachEnabled);
+            assertFalse(ConfigManager.isModelHeightArmReachEnabled());
+        } finally {
+            ConfigManager.init(null);
+        }
+    }
+
     private static void invokeNormalize(ConfigData data) throws Exception {
         Method method = ConfigData.class.getDeclaredMethod("normalize");
         method.setAccessible(true);
