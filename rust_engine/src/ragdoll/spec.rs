@@ -181,10 +181,10 @@ pub const SPH_LIMITS_DEG: [(f32, f32, f32, f32); BODY_COUNT] = [
     (78.0, 78.0, 46.0, 38.0),    // rUpperArm
     (0.0, 0.0, 0.0, 0.0),        // rLowerArm（铰链）
     (58.0, 58.0, 58.0, 20.0),    // rHand
-    (105.0, 105.0, 28.0, 40.0),  // lUpperLeg
+    (58.0, 105.0, 28.0, 40.0),  // lUpperLeg（swing Y 收紧至 58° 避开 Bullet XYZ ±90° 万向锁）
     (0.0, 0.0, 0.0, 0.0),        // lLowerLeg（铰链）
     (22.0, 18.0, 20.0, 9.0),     // lFoot
-    (105.0, 105.0, 28.0, 40.0),  // rUpperLeg
+    (58.0, 105.0, 28.0, 40.0),  // rUpperLeg
     (0.0, 0.0, 0.0, 0.0),        // rLowerLeg（铰链）
     (22.0, 18.0, 20.0, 9.0),     // rFoot
 ];
@@ -375,8 +375,10 @@ pub struct BodySpec {
     pub parent: Option<usize>,
     pub joint: JointKind,
     pub is_leg: bool,
-    /// 骨骼绑定全局变换（右手模型空间）
+    /// 骨骼绑定全局变换（死亡动画当前姿势，右手模型空间）
     pub bone_bind: Mat4,
+    /// 从静态初始骨姿到当前死亡骨姿的全局旋转增量（用于对齐刚体与约束帧）
+    pub anim_delta_rot: Quat,
     /// 骨段全长（a→b 距离，模型单位；末端骨为 lead）
     pub seg_len: f32,
     /// 胶囊：中心相对骨骼原点的偏移 + 旋转（世界方向）
@@ -622,6 +624,26 @@ pub fn build_spec(
             None
         };
 
+        let bone_bind = bones.get_global_transform(a_bone);
+        let rest_rot = bones
+            .get_bone(a_bone)
+            .filter(|b| b.bind_global.is_finite())
+            .map(|b| Quat::from_mat4(&b.bind_global))
+            .filter(|q| q.is_finite() && q.length_squared() > 1e-8)
+            .map(|q| q.normalize())
+            .unwrap_or(Quat::IDENTITY);
+        let cur_rot = if bone_bind.is_finite() {
+            let q = Quat::from_mat4(&bone_bind);
+            if q.is_finite() && q.length_squared() > 1e-8 {
+                q.normalize()
+            } else {
+                rest_rot
+            }
+        } else {
+            rest_rot
+        };
+        let anim_delta_rot = (cur_rot * rest_rot.conjugate()).normalize();
+
         out.push(Some(BodySpec {
             part_index: pi,
             bone_index: a_bone,
@@ -629,7 +651,8 @@ pub fn build_spec(
             parent: def.parent,
             joint: def.joint,
             is_leg: def.is_leg,
-            bone_bind: bones.get_global_transform(a_bone),
+            bone_bind,
+            anim_delta_rot,
             seg_len,
             col_pos,
             col_rot,

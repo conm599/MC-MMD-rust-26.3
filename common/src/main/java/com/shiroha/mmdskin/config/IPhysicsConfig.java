@@ -24,6 +24,16 @@ public interface IPhysicsConfig {
 
     default boolean isPhysicsArmAvoidanceEnabled() { return false; }
 
+    default float getPhysicsArmAvoidanceDistance() { return 0.05f; }
+
+    default boolean isPhysicsClothLegCollisionEnabled() { return false; }
+
+    default boolean isPhysicsIdleStabilizeEnabled() { return true; }
+
+    default boolean isPhysicsGlobalCollisionEnabled() { return true; }
+
+    default boolean isPhysicsSoftSolverEnabled() { return false; }
+
     default int getMaxPhysicsModelsPerFrame() { return 10; }
 
     default float getPhysicsLodMaxDistance() { return 24.0f; }

@@ -372,6 +372,19 @@
   "gui.mmdskin.override.no_models": "No model to assign",
   "gui.mmdskin.override.assign": "Set",
   "gui.mmdskin.override.clear": "Clear",
+  "gui.mmdskin.mod_settings.physics_collision_group": "Anti-Clipping & Avoidance",
   "gui.mmdskin.mod_settings.physics_arm_avoidance": "Arm auto-avoidance",
-  "gui.mmdskin.mod_settings.physics_arm_avoidance.tooltip": "Automatically deflects arms away from torso/skirt rigid bodies to reduce clipping (off by default; adds a small per-frame solver cost)"
+  "gui.mmdskin.mod_settings.physics_arm_avoidance.tooltip": "Uses a 15-sample trimmed mean to settle arms clear of torso/skirt rigid bodies and stays steady unless cloth touches the arm (off by default)",
+  "gui.mmdskin.mod_settings.physics_arm_avoidance_distance": "Arm avoidance distance offset",
+  "gui.mmdskin.mod_settings.physics_arm_avoidance_distance.tooltip": "Fine-tunes extra outward arm clearance on top of automatic avoidance (-0.35 to +0.80)",
+  "gui.mmdskin.mod_settings.physics_cloth_leg_collision": "Cloth & skirt leg collision",
+  "gui.mmdskin.mod_settings.physics_cloth_leg_collision.tooltip": "Pushes dynamic skirt and cloth rigid bodies outward away from leg capsules during physics simulation to reduce leg clipping (off by default; adds extra physics cost)",
+  "gui.mmdskin.mod_settings.physics_global_collision": "Global body anti-clipping",
+  "gui.mmdskin.mod_settings.physics_global_collision.tooltip": "Uses torso, pelvis, chest, head, and arm capsules to keep skirts, cloth, and hair from clipping into or getting stuck inside body parts after falling or wind forces (on by default)",
+  "gui.mmdskin.mod_settings.physics_idle_stabilize": "Idle physics stabilization",
+  "gui.mmdskin.mod_settings.physics_idle_stabilize.tooltip": "Suppresses tiny residual cloth jitter when standing still and sleeps settled physics to save CPU (on by default)",
+  "gui.mmdskin.mod_settings.physics_solver_mode": "Physics solver mode",
+  "gui.mmdskin.mod_settings.physics_solver_mode.standard": "Standard (Anti-clipping, Default)",
+  "gui.mmdskin.mod_settings.physics_solver_mode.soft": "Soft & Stable (Anti-jitter)",
+  "gui.mmdskin.mod_settings.physics_solver_mode.tooltip": "Choose between two Bullet solver presets:\n• Standard (Default): Keeps original spring tension so running skirts and arm avoidance resist clipping well, though some high-stiffness models may show slight idle cloth jitter.\n• Soft & Stable: Greatly reduces idle cloth & accessory jitter, but softer springs can let running skirts sag/fold and clip into legs or arms (reloading models applies joint changes fully)."
 }

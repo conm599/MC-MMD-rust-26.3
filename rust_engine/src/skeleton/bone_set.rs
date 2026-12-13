@@ -801,6 +801,88 @@ impl BoneSet {
         }
     }
 
+    /// 捕获所有骨骼当前的局部变换（旋转 + 平移），用于跨动作刚性过渡混合
+    pub fn capture_local_poses(&self) -> Vec<(Quat, Vec3)> {
+        self.links
+            .iter()
+            .map(|bone| {
+                if bone.local_to_parent.is_finite() {
+                    let (_, rot, trans) = bone.local_to_parent.to_scale_rotation_translation();
+                    let safe_rot = if rot.length_squared() > 1e-6 {
+                        rot.normalize()
+                    } else {
+                        Quat::IDENTITY
+                    };
+                    let safe_trans = if trans.is_finite() {
+                        trans
+                    } else {
+                        bone.body_shift
+                    };
+                    (safe_rot, safe_trans)
+                } else {
+                    (Quat::IDENTITY, bone.body_shift)
+                }
+            })
+            .collect()
+    }
+
+    /// 在骨骼局部空间对 `local_to_parent` 做 SLERP/LERP 混合，并沿父子层级前向重算全局变换，
+    /// 彻底避免直接混合蒙皮矩阵导致的手臂/手指在大角度挥动过渡期被拉长撕裂。
+    pub fn apply_blended_local_poses(&mut self, old_poses: &[(Quat, Vec3)], t: f32) {
+        let count = self.links.len().min(old_poses.len());
+        for i in 0..count {
+            let (old_rot, old_trans) = old_poses[i];
+            let (new_rot, new_trans) = if self.links[i].local_to_parent.is_finite() {
+                let (_, r, p) = self.links[i].local_to_parent.to_scale_rotation_translation();
+                let safe_r = if r.length_squared() > 1e-6 {
+                    r.normalize()
+                } else {
+                    Quat::IDENTITY
+                };
+                let safe_p = if p.is_finite() {
+                    p
+                } else {
+                    self.links[i].body_shift
+                };
+                (safe_r, safe_p)
+            } else {
+                (Quat::IDENTITY, self.links[i].body_shift)
+            };
+
+            let mut q_a = if old_rot.length_squared() > 1e-6 {
+                old_rot.normalize()
+            } else {
+                Quat::IDENTITY
+            };
+            if q_a.dot(new_rot) < 0.0 {
+                q_a = -q_a;
+            }
+            let blended_rot = q_a.slerp(new_rot, t);
+            let blended_trans = old_trans.lerp(new_trans, t);
+            self.links[i].local_to_parent = Mat4::from_rotation_translation(blended_rot, blended_trans);
+        }
+
+        // 从所有根骨骼自顶向下传播全局变换（带访问标记防环路）
+        if self.visited_scratch.len() != self.links.len() {
+            self.visited_scratch.resize(self.links.len(), false);
+        }
+        self.visited_scratch.fill(false);
+
+        let bone_count = self.links.len();
+        for i in 0..bone_count {
+            let parent_idx = self.links[i].parent_index;
+            if parent_idx < 0 || (parent_idx as usize) >= bone_count {
+                self.links[i].local_to_world = self.links[i].local_to_parent;
+                Self::update_children_global_transform_impl(
+                    &mut self.links,
+                    &self.children_cache,
+                    &mut self.visited_scratch,
+                    i,
+                );
+            }
+        }
+    }
+
     /// 覆盖指定骨骼的逆绑定矩阵（VRM 加载时用 glTF IBM 替换纯平移版本）
     #[inline]
     pub fn set_inverse_init(&mut self, index: usize, matrix: Mat4) {

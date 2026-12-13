@@ -68,6 +68,8 @@ void bw_world_remove_rigid_body(BW_World* world, BW_RigidBody* rb);
 void bw_world_add_constraint(BW_World* world, BW_Constraint* c, bool disable_collision);
 void bw_world_remove_constraint(BW_World* world, BW_Constraint* c);
 void bw_world_set_kinematic_filter(BW_World* world, bool enabled);
+/* 实时调节 Bullet 求解器迭代次数与全局柔度/ERP（用于标准默认/柔顺消抖双模式切换） */
+void bw_world_set_solver_params(BW_World* world, int num_iterations, float global_cfm, float erp);
 /* 地面等运动学刚体移动后，强制刷新 broadphase AABB 并唤醒动态刚体 */
 void bw_world_refresh_rigid_body(BW_World* world, BW_RigidBody* rb);
 

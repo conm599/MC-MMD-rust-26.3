@@ -8,4 +8,19 @@ public interface NativePhysicsPort {
 
     default void setArmAvoidanceEnabled(boolean enabled) {
     }
+
+    default void setArmAvoidanceDistance(float distance) {
+    }
+
+    default void setClothLegCollisionEnabled(boolean enabled) {
+    }
+
+    default void setIdleStabilizeEnabled(boolean enabled) {
+    }
+
+    default void setGlobalCollisionEnabled(boolean enabled) {
+    }
+
+    default void setSoftSolverEnabled(boolean enabled) {
+    }
 }

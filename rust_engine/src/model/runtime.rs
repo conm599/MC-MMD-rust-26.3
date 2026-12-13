@@ -267,9 +267,9 @@ pub struct MmdModel {
     /// 最新一帧 VR 调试遥测
     vr_debug_state: VrDebugState,
 
-    // ======== 矩阵插值过渡 ========
-    /// 缓存的蒙皮矩阵（过渡开始时的状态）
-    transition_matrices: Vec<Mat4>,
+    // ======== 局部姿态过渡 ========
+    /// 缓存的局部骨骼姿态（过渡开始时的局部旋转+平移，避免蒙皮矩阵混合拉长肢体）
+    transition_local_poses: Vec<(Quat, Vec3)>,
     /// 过渡进度（0.0 - 1.0）
     transition_progress: f32,
     /// 过渡时长（秒）
@@ -353,7 +353,7 @@ impl MmdModel {
             vr_ik_strength: 1.0,
             vr_ik_solver: VrIkSolver::new(),
             vr_debug_state: VrDebugState::default(),
-            transition_matrices: Vec::new(),
+            transition_local_poses: Vec::new(),
             transition_progress: 0.0,
             transition_duration: 0.0,
             is_transitioning: false,
@@ -1492,7 +1492,7 @@ impl MmdModel {
         transition_time: f32,
     ) {
         if transition_time > 0.0 {
-            self.transition_matrices = self.bone_manager.get_skinning_matrices().to_vec();
+            self.transition_local_poses = self.bone_manager.capture_local_poses();
             self.transition_duration = transition_time;
             self.transition_progress = 0.0;
             self.is_transitioning = true;
@@ -1581,64 +1581,37 @@ impl MmdModel {
         self.tick_animation_internal(elapsed);
     }
 
-    /// 应用矩阵插值过渡
+    /// 应用局部骨骼姿态过渡混合（先混合局部矩阵并重建全局矩阵，最后再算蒙皮矩阵）
     fn apply_transition_blend(&mut self, elapsed: f32) {
         if !self.is_transitioning {
             return;
         }
 
-        // 检查过渡矩阵是否有效
-        if self.transition_matrices.is_empty() {
+        if self.transition_local_poses.is_empty() {
             self.is_transitioning = false;
             return;
         }
 
-        // 除零保护：duration <= 0 时直接结束过渡
         if self.transition_duration <= 0.0 {
             self.is_transitioning = false;
-            self.transition_matrices.clear();
+            self.transition_local_poses.clear();
             return;
         }
 
-        // 更新过渡进度
         self.transition_progress += elapsed / self.transition_duration;
 
         if self.transition_progress >= 1.0 {
-            // 过渡完成，不再修改矩阵
             self.transition_progress = 1.0;
             self.is_transitioning = false;
-            self.transition_matrices.clear();
+            self.transition_local_poses.clear();
             return;
         }
 
-        // 平滑过渡曲线 (smoothstep)
         let t = self.transition_progress;
         let smooth_t = t * t * (3.0 - 2.0 * t);
 
-        // 先复制当前蒙皮矩阵（避免借用冲突）
-        let new_matrices: Vec<Mat4> = self.bone_manager.get_skinning_matrices().to_vec();
-        let bone_count = self.transition_matrices.len().min(new_matrices.len());
-
-        for (i, new_mat) in new_matrices.iter().copied().enumerate().take(bone_count) {
-            let old_mat = self.transition_matrices[i];
-
-            // 简单的矩阵线性插值（LERP），避免分解失败导致的拉扯
-            // 对于蒙皮矩阵，直接插值通常比分解更稳定
-            let blended_mat = Self::lerp_matrix(old_mat, new_mat, smooth_t);
-            self.bone_manager.apply_blended_skinning_matrix(i, blended_mat);
-        }
-    }
-
-    /// 矩阵线性插值
-    fn lerp_matrix(a: Mat4, b: Mat4, t: f32) -> Mat4 {
-        // 分量线性插值
-        let cols_a = a.to_cols_array();
-        let cols_b = b.to_cols_array();
-        let mut result = [0.0f32; 16];
-        for i in 0..16 {
-            result[i] = cols_a[i] * (1.0 - t) + cols_b[i] * t;
-        }
-        Mat4::from_cols_array(&result)
+        self.bone_manager
+            .apply_blended_local_poses(&self.transition_local_poses, smooth_t);
     }
 
     /// 设置头部角度
@@ -2259,6 +2232,21 @@ impl MmdModel {
 
         self.update_node_animation(false);
 
+        if !self.is_vrm && !self.vr_enabled && self.ragdoll.is_none() {
+            let physics_cfg = crate::physics::config::get_config();
+            if self.arm_avoidance.solve(
+                &mut self.bone_manager,
+                &self.rigid_bodies,
+                physics_cfg.arm_avoidance_enabled,
+                physics_cfg.arm_avoidance_distance,
+                elapsed,
+            ) {
+                self.update_node_animation(false);
+            }
+        } else {
+            self.arm_avoidance.reset_smoothing();
+        }
+
         // 布娃娃接管骨骼时不做 VR IK：否则 IK 会去改手臂/头部骨骼，
         // 和布娃娃刚回写的姿势打架（表现为手臂被拽回、抖动）。
         if self.vr_enabled && self.ragdoll.is_none() {
@@ -2283,6 +2271,12 @@ impl MmdModel {
             runtime_state.process_post_ik(model, elapsed);
         });
 
+        // 在物理模拟前混合局部骨骼姿态（此时刚体跟随骨骼也会平滑过渡，不会一帧瞬移拉扯裙摆，
+        // 且动态物理骨骼的后续 Bullet 解算结果不会被覆盖）。布娃娃激活时跳过过渡混合。
+        if self.ragdoll.is_none() {
+            self.apply_transition_blend(elapsed);
+        }
+
         let physics_enabled = !self.is_vrm && self.physics_enabled && self.physics.is_some();
         if physics_enabled {
             self.update_physics(elapsed);
@@ -2290,30 +2284,11 @@ impl MmdModel {
             self.end_physics_update();
         }
 
-        if !self.is_vrm && !self.vr_enabled && self.ragdoll.is_none() {
-            let arm_avoidance_enabled = crate::physics::config::get_config().arm_avoidance_enabled;
-            self.arm_avoidance.solve(
-                &mut self.bone_manager,
-                &self.rigid_bodies,
-                arm_avoidance_enabled,
-                elapsed,
-            );
-        } else {
-            self.arm_avoidance.reset_smoothing();
-        }
-
         self.end_animation();
 
         self.with_vrm_runtime_state(|model, runtime_state| {
             runtime_state.refresh_output(model);
         });
-
-        // 布娃娃激活时跳过矩阵过渡混合（它会向旧快照插值，与物理姿势冲突）。
-        // 与 1.20.1 权威实现保持一致：死亡那一刻恰好是"切 Die 动画 + 启物理"的时刻，
-        // 此时若矩阵过渡还在进行，尸体会被向旧姿势拉扯回去。
-        if self.ragdoll.is_none() {
-            self.apply_transition_blend(elapsed);
-        }
 
         self.update();
     }
@@ -2455,6 +2430,11 @@ impl MmdModel {
         }
     }
 
+    /// 获取布娃娃身体中心点（右手模型局部坐标）
+    pub fn ragdoll_center_local_pos(&self) -> Option<Vec3> {
+        self.ragdoll.as_ref().and_then(|r| r.center_local_pos())
+    }
+
     pub fn has_physics(&self) -> bool {
         self.physics.is_some()
     }
@@ -2495,9 +2475,19 @@ impl MmdModel {
         // 2. Bullet3 步进（传入 config 避免内部重复 get_config）
         physics.step_simulation(delta_time, &config);
 
-        // 3. 同步物理结果回骨骼（复用内部缓冲区）
-        let dynamic_bone_transforms =
-            physics.get_dynamic_bone_transforms(&self.physics_bone_transforms_buf);
+        // 2.5 全局身体防穿模（躯干/骨盆/胸/头/手臂）+ 衣物/裙摆防腿穿模
+        physics.resolve_body_and_cloth_collisions(
+            &mut self.physics_bone_transforms_buf,
+            &self.bone_manager,
+            &config,
+        );
+
+        // 3. 按父子拓扑顺序同步物理结果回骨骼（复用内部缓冲区）
+        let dynamic_bone_transforms = physics.get_dynamic_bone_transforms(
+            &mut self.physics_bone_transforms_buf,
+            &self.bone_manager,
+            &config,
+        );
 
         for &(bone_idx, transform) in dynamic_bone_transforms {
             self.bone_manager
@@ -2860,7 +2850,7 @@ impl MmdModel {
 
         // 物理缓冲区
         total += (self.physics_bone_transforms_buf.capacity() * size_of::<Mat4>()) as u64;
-        total += (self.transition_matrices.capacity() * size_of::<Mat4>()) as u64;
+        total += (self.transition_local_poses.capacity() * size_of::<(glam::Quat, glam::Vec3)>()) as u64;
 
         // 材质可见性
         total += (self.material_visible.capacity() * size_of::<bool>()) as u64;

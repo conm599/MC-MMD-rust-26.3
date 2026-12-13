@@ -64,10 +64,10 @@ impl Default for RagdollParams {
             ground_local_y: 0.0,
             initial_velocity: Vec3::ZERO,
             thickness: 1.0,
-            friction: 0.55,
-            restitution: 0.06,
-            linear_damping: 0.06,
-            angular_damping: 0.35,
+            friction: 0.70,
+            restitution: 0.04,
+            linear_damping: 0.22,
+            angular_damping: 0.55,
             gravity_y: -9.81 / UNIT_TO_M,
             joint_strength: 1.35,
             total_mass_kg: 50.0,
@@ -234,12 +234,11 @@ impl MmdRagdoll {
                 )
             };
 
-            // 刚体初始位姿：右手空间组装后 inv_z 到左手（与引擎边界约定一致）
+            // 刚体初始位姿：把基于 T-pose 的偏移按当前死亡骨骼旋转增量对齐后再 inv_z 到左手空间
             let bone_pos_rh = body_spec.bone_bind.w_axis.truncate();
-            let body0_rh = Mat4::from_rotation_translation(
-                body_spec.col_rot,
-                bone_pos_rh + body_spec.col_pos,
-            );
+            let col_pos_rh = body_spec.anim_delta_rot * body_spec.col_pos;
+            let col_rot_rh = (body_spec.anim_delta_rot * body_spec.col_rot).normalize();
+            let body0_rh = Mat4::from_rotation_translation(col_rot_rh, bone_pos_rh + col_pos_rh);
             let body0 = inv_z(body0_rh);
 
             // 骨骼回写偏移：bone_left_new = body_pose_left * offset
@@ -312,9 +311,19 @@ impl MmdRagdoll {
                 continue;
             };
 
-            // 关节世界位姿：锚点 = 子骨骼原点，旋转 = 约束帧（右手组装 → inv_z）
+            // 关节约束帧：分别挂在父/子骨当前死亡旋转下的解剖学参考帧，避免已弯曲肢体使限位偏移；
+            // inv_z 对角镜像 S*R*S 会翻转 X/Y 旋转方向，所以限位角同步映射为 (-hi_x.. -lo_x, -hi_y.. -lo_y, lo_z..hi_z)
+            let parent_spec = spec[parent_part].as_ref();
+            let parent_delta_rot = parent_spec.map(|p| p.anim_delta_rot).unwrap_or(glam::Quat::IDENTITY);
             let anchor_rh = child.bone_bind.w_axis.truncate();
-            let frame_world = inv_z(Mat4::from_rotation_translation(js.frame_rot, anchor_rh));
+            let frame_world_a = inv_z(Mat4::from_rotation_translation(
+                (parent_delta_rot * js.frame_rot).normalize(),
+                anchor_rh,
+            ));
+            let frame_world_b = inv_z(Mat4::from_rotation_translation(
+                (child.anim_delta_rot * js.frame_rot).normalize(),
+                anchor_rh,
+            ));
             let parent_t = parent_body.get_transform();
             let child_t = child_body.get_transform();
             if !parent_t.is_finite()
@@ -324,13 +333,14 @@ impl MmdRagdoll {
             {
                 continue;
             }
-            let frame_a = parent_t.inverse() * frame_world;
-            let frame_b = child_t.inverse() * frame_world;
+            let frame_a = parent_t.inverse() * frame_world_a;
+            let frame_b = child_t.inverse() * frame_world_b;
 
             let constraint =
                 BulletConstraint::new_6dof_spring(parent_body, child_body, frame_a, frame_b, true);
 
             if let Some(ref c) = constraint {
+                c.use_frame_offset(true);
                 // 柔软度：ERP/CFM 从 jointStrength 推导（lab 1.35 → ERP≈0.34）
                 let erp = (0.25 * p.joint_strength).clamp(0.1, 0.6);
                 let cfm = (0.02 / p.joint_strength.max(0.1)).clamp(0.002, 0.05);
@@ -339,17 +349,17 @@ impl MmdRagdoll {
                     c.set_param(BT_CONSTRAINT_STOP_CFM, cfm, axis);
                 }
 
-                // 线性全锁（锚点刚性），角度限位从 spec
+                // 线性全锁（锚点刚性），角度限位经 inv_z 正负对称映射，并夹紧 Y 轴在 ±82° 内防 Bullet XYZ 万向锁
                 c.set_linear_lower_limit(-0.001, -0.001, -0.001);
                 c.set_linear_upper_limit(0.001, 0.001, 0.001);
-                c.set_angular_lower_limit(js.ang_lower.x, js.ang_lower.y, js.ang_lower.z);
-                c.set_angular_upper_limit(js.ang_upper.x, js.ang_upper.y, js.ang_upper.z);
+                let (bullet_lo, bullet_hi) = map_rh_limits_to_inv_z(js.ang_lower, js.ang_upper);
+                c.set_angular_lower_limit(bullet_lo.x, bullet_lo.y, bullet_lo.z);
+                c.set_angular_upper_limit(bullet_hi.x, bullet_hi.y, bullet_hi.z);
 
                 // 不启用弹簧（柔软来自限位 ERP/CFM + 阻尼，弹簧会把姿势拽回绑定态）
                 for i in 0..6 {
                     c.enable_spring(i, false);
                 }
-                c.set_equilibrium_point();
 
                 world.add_constraint(c, true);
             }
@@ -432,13 +442,28 @@ impl MmdRagdoll {
                     let c = v * (max_lin / sq.sqrt());
                     body.set_linear_velocity(c.x, c.y, c.z);
                 }
-                let w = body.get_angular_velocity();
-                let sq = w.length_squared();
+                let mut w = body.get_angular_velocity();
+                let w_sq = w.length_squared();
                 if !w.is_finite() {
+                    w = Vec3::ZERO;
                     body.set_angular_velocity(0.0, 0.0, 0.0);
-                } else if sq > max_ang_sq {
-                    let c = w * (max_ang / sq.sqrt());
-                    body.set_angular_velocity(c.x, c.y, c.z);
+                } else if w_sq > max_ang_sq {
+                    w *= max_ang / w_sq.sqrt();
+                    body.set_angular_velocity(w.x, w.y, w.z);
+                }
+
+                // 倒地静置防微抖：消除极限角度接触约束在地面摩擦下的持续微震
+                let cur_v = body.get_linear_velocity();
+                let v_sq = cur_v.length_squared();
+                let cur_w_sq = w.length_squared();
+                if cur_v.is_finite() && cur_w_sq.is_finite() {
+                    if v_sq < 0.08 && cur_w_sq < 0.08 {
+                        body.set_linear_velocity(0.0, 0.0, 0.0);
+                        body.set_angular_velocity(0.0, 0.0, 0.0);
+                    } else if v_sq < 1.2 && cur_w_sq < 1.0 {
+                        body.set_linear_velocity(cur_v.x * 0.85, cur_v.y * 0.85, cur_v.z * 0.85);
+                        body.set_angular_velocity(w.x * 0.85, w.y * 0.85, w.z * 0.85);
+                    }
                 }
             }
         }
@@ -518,6 +543,21 @@ impl MmdRagdoll {
         &self.params
     }
 
+    /// 获取布娃娃当前身体中心点（优先骨盆 pelvis，其次胸部；右手模型局部坐标）
+    pub fn center_local_pos(&self) -> Option<Vec3> {
+        let pick = self
+            .body_index_by_part[spec::PELVIS]
+            .or(self.body_index_by_part[spec::CHEST])
+            .and_then(|idx| self.bodies.get(idx))
+            .or_else(|| self.bodies.first())?;
+        let body = pick.bullet_body.as_ref()?;
+        let pos_lh = body.get_position();
+        if !pos_lh.is_finite() {
+            return None;
+        }
+        Some(Vec3::new(pos_lh.x, pos_lh.y, -pos_lh.z))
+    }
+
     /// 接管骨骼索引集合（BoneSet 持久跳过用）
     pub fn ragdoll_bone_indices(&self) -> &std::collections::HashSet<usize> {
         &self.ragdoll_bone_indices
@@ -566,5 +606,44 @@ impl Drop for MmdRagdoll {
         if let Some(ref g) = self.ground {
             self.world.remove_rigid_body(g);
         }
+    }
+}
+
+/// 将右手空间关节欧拉限位转换为 `inv_z` 左手约束帧限位，并限制 Y 轴在 ±82° 内避免 Bullet XYZ 万向锁。
+///
+/// 因为 `S * R_x(x) * R_y(y) * R_z(z) * S = R_x(-x) * R_y(-y) * R_z(+z)`，
+/// X 与 Y 轴角度必须取反并交换上下限，Z 轴保持不变。
+#[inline]
+fn map_rh_limits_to_inv_z(ang_lower_rh: Vec3, ang_upper_rh: Vec3) -> (Vec3, Vec3) {
+    const MAX_Y_RAD: f32 = 82.0 * std::f32::consts::PI / 180.0;
+    let lo = Vec3::new(
+        -ang_upper_rh.x,
+        (-ang_upper_rh.y).clamp(-MAX_Y_RAD, MAX_Y_RAD),
+        ang_lower_rh.z,
+    );
+    let hi = Vec3::new(
+        -ang_lower_rh.x,
+        (-ang_lower_rh.y).clamp(-MAX_Y_RAD, MAX_Y_RAD),
+        ang_upper_rh.z,
+    );
+    (lo, hi)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inv_z_limit_mapping_keeps_forward_thigh_and_prevents_backward_hyperextension() {
+        const DEG: f32 = std::f32::consts::PI / 180.0;
+        // 右手大腿限位：fwd=-105°, back=+28°, swing=±58°, twist=±40°
+        let rh_lo = Vec3::new(-105.0 * DEG, -58.0 * DEG, -40.0 * DEG);
+        let rh_hi = Vec3::new(28.0 * DEG, 58.0 * DEG, 40.0 * DEG);
+        let (b_lo, b_hi) = map_rh_limits_to_inv_z(rh_lo, rh_hi);
+
+        assert!((b_lo.x - (-28.0 * DEG)).abs() < 1e-5);
+        assert!((b_hi.x - (105.0 * DEG)).abs() < 1e-5);
+        assert!(b_lo.y.abs() <= 82.0 * DEG && b_hi.y.abs() <= 82.0 * DEG);
+        assert!((b_lo.z - (-40.0 * DEG)).abs() < 1e-5);
     }
 }

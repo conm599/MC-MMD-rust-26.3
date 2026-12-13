@@ -318,6 +318,31 @@ public final class NativePortAdapters {
         }
 
         @Override
+        public void setArmAvoidanceDistance(float distance) {
+            NativeBindings.SetPhysicsArmAvoidanceDistance(distance);
+        }
+
+        @Override
+        public void setClothLegCollisionEnabled(boolean enabled) {
+            NativeBindings.SetPhysicsClothLegCollisionEnabled(enabled);
+        }
+
+        @Override
+        public void setIdleStabilizeEnabled(boolean enabled) {
+            NativeBindings.SetPhysicsIdleStabilizeEnabled(enabled);
+        }
+
+        @Override
+        public void setGlobalCollisionEnabled(boolean enabled) {
+            NativeBindings.SetPhysicsGlobalCollisionEnabled(enabled);
+        }
+
+        @Override
+        public void setSoftSolverEnabled(boolean enabled) {
+            NativeBindings.SetPhysicsSoftSolverEnabled(enabled);
+        }
+
+        @Override
         public boolean enterRagdoll(long modelHandle, float[] params) {
             return NativeBindings.RagdollEnable(modelHandle, params);
         }
@@ -358,6 +383,11 @@ public final class NativePortAdapters {
         @Override
         public String getRagdollDebugInfo(long modelHandle) {
             return NativeBindings.RagdollGetDebugInfo(modelHandle);
+        }
+
+        @Override
+        public boolean getRagdollCenterOffset(long modelHandle, float[] out3) {
+            return NativeBindings.RagdollGetCenterOffset(modelHandle, out3);
         }
 
         @Override

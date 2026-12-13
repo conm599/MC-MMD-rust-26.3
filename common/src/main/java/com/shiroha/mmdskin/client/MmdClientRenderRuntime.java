@@ -211,6 +211,11 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
                 ConfigManager.isPhysicsKinematicFilter(),
                 ConfigManager.isPhysicsDebugLog());
         NativePortAdapters.physics().setArmAvoidanceEnabled(ConfigManager.isPhysicsArmAvoidanceEnabled());
+        NativePortAdapters.physics().setArmAvoidanceDistance(ConfigManager.getPhysicsArmAvoidanceDistance());
+        NativePortAdapters.physics().setClothLegCollisionEnabled(ConfigManager.isPhysicsClothLegCollisionEnabled());
+        NativePortAdapters.physics().setIdleStabilizeEnabled(ConfigManager.isPhysicsIdleStabilizeEnabled());
+        NativePortAdapters.physics().setGlobalCollisionEnabled(ConfigManager.isPhysicsGlobalCollisionEnabled());
+        NativePortAdapters.physics().setSoftSolverEnabled(ConfigManager.isPhysicsSoftSolverEnabled());
     }
 
     public void flushWorldFrame(double cameraX, double cameraY, double cameraZ, int packedLight) {

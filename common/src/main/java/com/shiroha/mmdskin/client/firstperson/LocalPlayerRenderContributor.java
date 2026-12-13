@@ -145,7 +145,9 @@ public final class LocalPlayerRenderContributor {
         boolean handedOff = false;
         try {
             MmdModelInstance model = lease.instance();
-            float configuredScale = ModelConfigManager.getLiveConfig(model.modelName()).modelScale;
+            var liveConfig = ModelConfigManager.getLiveConfig(model.modelName());
+            model.applyModelConfig(liveConfig);
+            float configuredScale = liveConfig.modelScale;
             FirstPersonSession.PreparedModel prepared = session.prepareModel(
                     model, player, partialTick, configuredScale, frameId);
             if (prepared.enteredVr()) {

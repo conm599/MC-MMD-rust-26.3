@@ -28,6 +28,16 @@ pub struct PhysicsConfig {
     pub debug_log: bool,
     /// 手臂自动避让（默认关闭：防止手臂/手掌穿入躯干或裙摆刚体）
     pub arm_avoidance_enabled: bool,
+    /// 手臂避让距离偏移（用户微调手与躯干/裙摆的额外间距，单位：模型空间比例）
+    pub arm_avoidance_distance: f32,
+    /// 衣物/裙摆防腿穿模（默认关闭：物理步进后由腿部胶囊抵开穿入腿部的动态裙摆刚体）
+    pub cloth_leg_collision_enabled: bool,
+    /// 静止物理防抖稳定（默认开启：静止或低微动画时抑制残余震荡并在完全静止后休眠省电）
+    pub idle_stabilize_enabled: bool,
+    /// 身体组件全局防穿模（默认开启：用躯干/骨盆/胸/头/手臂胶囊抵开穿入身体的衣物、裙摆与长发）
+    pub global_collision_enabled: bool,
+    /// 柔顺消抖求解器模式（默认关闭=标准兼容求解器；开启=24次迭代+柔和CFM/ERP抑制静止微抖但奔跑裙摆更易软塌）
+    pub soft_solver_enabled: bool,
 }
 
 impl Default for PhysicsConfig {
@@ -44,6 +54,11 @@ impl Default for PhysicsConfig {
             kinematic_filter: true,
             debug_log: false,
             arm_avoidance_enabled: false,
+            arm_avoidance_distance: 0.05,
+            cloth_leg_collision_enabled: false,
+            idle_stabilize_enabled: true,
+            global_collision_enabled: true,
+            soft_solver_enabled: false,
         }
     }
 }
