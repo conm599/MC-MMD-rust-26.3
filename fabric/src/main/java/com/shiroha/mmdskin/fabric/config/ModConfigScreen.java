@@ -359,17 +359,64 @@ public final class ModConfigScreen {
             .build());
 
         category.addEntry(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_debug_log"), data.physicsDebugLog)
+            .setDefaultValue(false)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_debug_log.tooltip"))
+            .setSaveConsumer(value -> data.physicsDebugLog = value)
+            .build());
+
+        List<AbstractConfigListEntry> collisionEntries = new ArrayList<>();
+        collisionEntries.add(entryBuilder
             .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance"), data.physicsArmAvoidanceEnabled)
             .setDefaultValue(false)
             .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance.tooltip"))
             .setSaveConsumer(value -> data.physicsArmAvoidanceEnabled = value)
             .build());
+        collisionEntries.add(entryBuilder
+            .startIntSlider(
+                Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance_distance"),
+                Math.round(data.physicsArmAvoidanceDistance * 100.0F),
+                -35, 80)
+            .setDefaultValue(5)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance_distance.tooltip"))
+            .setTextGetter(value -> Component.literal(String.format(Locale.ROOT, "%.2f", value.intValue() / 100.0F)))
+            .setSaveConsumer(value -> data.physicsArmAvoidanceDistance = value.intValue() / 100.0F)
+            .build());
+        collisionEntries.add(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_cloth_leg_collision"), data.physicsClothLegCollisionEnabled)
+            .setDefaultValue(false)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_cloth_leg_collision.tooltip"))
+            .setSaveConsumer(value -> data.physicsClothLegCollisionEnabled = value)
+            .build());
+        collisionEntries.add(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_global_collision"), data.physicsGlobalCollisionEnabled)
+            .setDefaultValue(true)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_global_collision.tooltip"))
+            .setSaveConsumer(value -> data.physicsGlobalCollisionEnabled = value)
+            .build());
+        collisionEntries.add(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_idle_stabilize"), data.physicsIdleStabilizeEnabled)
+            .setDefaultValue(true)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_idle_stabilize.tooltip"))
+            .setSaveConsumer(value -> data.physicsIdleStabilizeEnabled = value)
+            .build());
+        collisionEntries.add(entryBuilder
+            .startIntSlider(
+                Component.translatable("gui.mmdskin.mod_settings.physics_solver_mode"),
+                data.physicsSoftSolverEnabled ? 1 : 0,
+                0, 1)
+            .setDefaultValue(0)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_solver_mode.tooltip"))
+            .setTextGetter(value -> Component.translatable(
+                value.intValue() == 1
+                    ? "gui.mmdskin.mod_settings.physics_solver_mode.soft"
+                    : "gui.mmdskin.mod_settings.physics_solver_mode.standard"))
+            .setSaveConsumer(value -> data.physicsSoftSolverEnabled = value.intValue() == 1)
+            .build());
 
         category.addEntry(entryBuilder
-            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_debug_log"), data.physicsDebugLog)
-            .setDefaultValue(false)
-            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_debug_log.tooltip"))
-            .setSaveConsumer(value -> data.physicsDebugLog = value)
+            .startSubCategory(Component.translatable("gui.mmdskin.mod_settings.physics_collision_group"), collisionEntries)
+            .setExpanded(true)
             .build());
 
         List<AbstractConfigListEntry> lodEntries = new ArrayList<>();
@@ -670,6 +717,11 @@ public final class ModConfigScreen {
                 data.physicsDebugLog
             );
             NativePortAdapters.physics().setArmAvoidanceEnabled(data.physicsArmAvoidanceEnabled);
+            NativePortAdapters.physics().setArmAvoidanceDistance(data.physicsArmAvoidanceDistance);
+            NativePortAdapters.physics().setClothLegCollisionEnabled(data.physicsClothLegCollisionEnabled);
+            NativePortAdapters.physics().setIdleStabilizeEnabled(data.physicsIdleStabilizeEnabled);
+            NativePortAdapters.physics().setGlobalCollisionEnabled(data.physicsGlobalCollisionEnabled);
+            NativePortAdapters.physics().setSoftSolverEnabled(data.physicsSoftSolverEnabled);
         } catch (UnsatisfiedLinkError error) {
             LOGGER.warn("Physics JNI is unavailable; skip runtime physics config sync.", error);
         }

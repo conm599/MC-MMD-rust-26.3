@@ -148,6 +148,21 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
         });
     }
 
+    public void forEachLoadedModel(String modelName, java.util.function.Consumer<MmdModelInstance> action) {
+        if (modelName == null || action == null) {
+            return;
+        }
+        entries.forEach((key, entry) -> {
+            if (!key.modelName().equals(modelName)) {
+                return;
+            }
+            MmdModelInstance instance = entry.instance;
+            if (instance != null) {
+                action.accept(instance);
+            }
+        });
+    }
+
     public void evictUnused(int maximumLoaded) {
         int overflow = loadedCount() - Math.max(0, maximumLoaded);
         if (overflow <= 0) {

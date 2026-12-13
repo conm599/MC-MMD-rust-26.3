@@ -192,6 +192,15 @@ void bw_world_set_kinematic_filter(BW_World* w, bool enabled) {
     }
 }
 
+void bw_world_set_solver_params(BW_World* w, int num_iterations, float global_cfm, float erp) {
+    if (!w || !w->world) return;
+    btContactSolverInfo& solverInfo = w->world->getSolverInfo();
+    solverInfo.m_numIterations = (num_iterations > 0) ? num_iterations : 10;
+    solverInfo.m_globalCfm = (global_cfm >= 0.0f) ? global_cfm : 0.0f;
+    solverInfo.m_erp = (erp > 0.0f) ? erp : 0.2f;
+    solverInfo.m_erp2 = solverInfo.m_erp;
+}
+
 void bw_world_refresh_rigid_body(BW_World* w, BW_RigidBody* rb) {
     if (!w || !rb) return;
     btRigidBody* moved = (btRigidBody*)rb;

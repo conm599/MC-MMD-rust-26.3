@@ -176,6 +176,26 @@ public final class ConfigManager {
         return provider != null ? provider.isPhysicsArmAvoidanceEnabled() : false;
     }
 
+    public static float getPhysicsArmAvoidanceDistance() {
+        return provider != null ? provider.getPhysicsArmAvoidanceDistance() : 0.05f;
+    }
+
+    public static boolean isPhysicsClothLegCollisionEnabled() {
+        return provider != null ? provider.isPhysicsClothLegCollisionEnabled() : false;
+    }
+
+    public static boolean isPhysicsIdleStabilizeEnabled() {
+        return provider != null ? provider.isPhysicsIdleStabilizeEnabled() : true;
+    }
+
+    public static boolean isPhysicsGlobalCollisionEnabled() {
+        return provider != null ? provider.isPhysicsGlobalCollisionEnabled() : true;
+    }
+
+    public static boolean isPhysicsSoftSolverEnabled() {
+        return provider != null ? provider.isPhysicsSoftSolverEnabled() : false;
+    }
+
     public static int getMaxPhysicsModelsPerFrame() {
         return provider != null ? provider.getMaxPhysicsModelsPerFrame() : 10;
     }

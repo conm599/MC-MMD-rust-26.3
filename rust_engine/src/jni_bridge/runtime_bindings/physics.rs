@@ -72,6 +72,11 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysics
             kinematic_filter: kinematic_filter != 0,
             debug_log: debug_log != 0,
             arm_avoidance_enabled: get_config().arm_avoidance_enabled,
+            arm_avoidance_distance: get_config().arm_avoidance_distance,
+            cloth_leg_collision_enabled: get_config().cloth_leg_collision_enabled,
+            idle_stabilize_enabled: get_config().idle_stabilize_enabled,
+            global_collision_enabled: get_config().global_collision_enabled,
+            soft_solver_enabled: get_config().soft_solver_enabled,
         };
 
         set_config(config);
@@ -100,6 +105,95 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysics
 
         let mut config = get_config();
         config.arm_avoidance_enabled = enabled != 0;
+        set_config(config);
+        Ok(())
+    });
+}
+
+// 启用/禁用衣物与裙摆防腿穿模（默认关闭）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysicsClothLegCollisionEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    bridge_or("SetPhysicsClothLegCollisionEnabled", (), || {
+        use crate::physics::config::{get_config, set_config};
+
+        let mut config = get_config();
+        config.cloth_leg_collision_enabled = enabled != 0;
+        set_config(config);
+        Ok(())
+    });
+}
+
+// 启用/禁用静止物理防抖稳定（默认开启）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysicsIdleStabilizeEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    bridge_or("SetPhysicsIdleStabilizeEnabled", (), || {
+        use crate::physics::config::{get_config, set_config};
+
+        let mut config = get_config();
+        config.idle_stabilize_enabled = enabled != 0;
+        set_config(config);
+        Ok(())
+    });
+}
+
+// 启用/禁用身体组件全局防穿模（默认开启）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysicsGlobalCollisionEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    bridge_or("SetPhysicsGlobalCollisionEnabled", (), || {
+        use crate::physics::config::{get_config, set_config};
+
+        let mut config = get_config();
+        config.global_collision_enabled = enabled != 0;
+        set_config(config);
+        Ok(())
+    });
+}
+
+// 切换物理求解器模式（false=标准兼容求解器，true=柔顺消抖求解器）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysicsSoftSolverEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    bridge_or("SetPhysicsSoftSolverEnabled", (), || {
+        use crate::physics::config::{get_config, set_config};
+
+        let mut config = get_config();
+        config.soft_solver_enabled = enabled != 0;
+        set_config(config);
+        Ok(())
+    });
+}
+
+// 设置手臂避让额外距离偏移
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysicsArmAvoidanceDistance(
+    _env: JNIEnv,
+    _class: JClass,
+    distance: jfloat,
+) {
+    bridge_or("SetPhysicsArmAvoidanceDistance", (), || {
+        use crate::physics::config::{get_config, set_config};
+
+        let mut config = get_config();
+        config.arm_avoidance_distance = if distance.is_finite() {
+            distance.clamp(-0.35, 0.80)
+        } else {
+            0.05
+        };
         set_config(config);
         Ok(())
     });
@@ -273,5 +367,41 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollGet
             Err(_) => String::from("{\"active\": false}"),
         };
         Ok(jstring_from_str(&env, &info))
+    })
+}
+
+/// 获取布娃娃当前身体中心点（右手模型局部坐标，写入 out3）
+#[no_mangle]
+#[allow(unused_mut)]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollGetCenterOffset(
+    mut env: JNIEnv,
+    _class: JClass,
+    model: jlong,
+    out: JFloatArray,
+) -> jboolean {
+    bridge_or("RagdollGetCenterOffset", 0, || {
+        if out.is_null() {
+            return Ok(0);
+        }
+        let len = env.get_array_length(&out).map_err(|error| {
+            clear_pending_jni_exception(&env);
+            BridgeError::InvalidData(format!("RagdollGetCenterOffset: get_array_length failed: {error}"))
+        })?;
+        if len < 3 {
+            return Ok(0);
+        }
+        let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+        let m = model_arc.lock()?;
+        let Some(pos) = m.ragdoll_center_local_pos() else {
+            return Ok(0);
+        };
+        let buf: [f32; 3] = [pos.x, pos.y, pos.z];
+        env.set_float_array_region(&out, 0, &buf).map_err(|error| {
+            clear_pending_jni_exception(&env);
+            BridgeError::InvalidData(format!(
+                "RagdollGetCenterOffset: set_float_array_region failed: {error}"
+            ))
+        })?;
+        Ok(1)
     })
 }

@@ -188,6 +188,10 @@ public final class RagdollManager {
         double x;
         double y;
         double z;
+        /** 尸体身体中心世界坐标（布娃娃启用后随骨盆/躯干实时更新，代替静态死亡坐标）。 */
+        double centerX;
+        double centerY;
+        double centerZ;
         float yawDegrees;
         /** 当前地面世界高度（射线检测）。 */
         double groundWorldY;
@@ -237,6 +241,9 @@ public final class RagdollManager {
             this.x = x;
             this.y = y;
             this.z = z;
+            this.centerX = x;
+            this.centerY = y;
+            this.centerZ = z;
             this.yawDegrees = yawDegrees;
             this.groundWorldY = groundWorldY;
             this.lastGroundCheckMs = deathTimeMs;
@@ -322,12 +329,12 @@ public final class RagdollManager {
         // [0] 模型局部地面高度（实体脚底相对模型原点）
         params[0] = (float) ((groundWorldY - entity.getY()) / unitToMeter);
         // [1-3] 死亡初速度（世界 m/s；引擎按 yaw 旋转换算到模型局部空间）。
-        // 注意单位：getDeltaMovement 是"格/tick"，契约要"米/秒"，1 tick = 1/20 秒 → ×20。
-        // 漏乘 20 就是"布娃娃没有惯性"的根因（速度只剩 1/20，看起来原地瘫倒）。
+        // 对普通攻击自带的原版击退/死亡小跳做衰减过滤，防止随便挨一下就飞出几米；强击退/高空坠落仍保留惯性。
         Vec3 delta = entity.getDeltaMovement();
-        params[1] = (float) (delta.x * 20.0);
-        params[2] = (float) (delta.y * 20.0);
-        params[3] = (float) (delta.z * 20.0);
+        float[] handoffVel = sanitizeHandoffVelocity(delta.x * 20.0, delta.y * 20.0, delta.z * 20.0);
+        params[1] = handoffVel[0];
+        params[2] = handoffVel[1];
+        params[3] = handoffVel[2];
         // [4] yaw（弧度，速度换算用）
         params[4] = entity.yBodyRot * DEGREES_TO_RADIANS;
         // [5] 厚度 / [6] 摩擦 / [7] 恢复 / [8] 线阻尼 / [9] 角阻尼：0 = 引擎默认（lab 手感）
@@ -398,6 +405,9 @@ public final class RagdollManager {
                 corpse.x = tracked.getX();
                 corpse.y = tracked.getY();
                 corpse.z = tracked.getZ();
+                corpse.centerX = corpse.x;
+                corpse.centerY = corpse.y;
+                corpse.centerZ = corpse.z;
                 corpse.yawDegrees = tracked.yBodyRot;
                 corpse.pendingParams[0] = (float) ((corpse.groundWorldY - corpse.y) / corpse.unitToMeter);
 
@@ -416,11 +426,17 @@ public final class RagdollManager {
                 corpse.hasLastTickPos = true;
             }
 
+            // 布娃娃激活期间从引擎同步真实的骨盆/身体中心点到世界坐标
+            if (corpse.ragdollReady && !corpse.physicsFrozen) {
+                syncCorpseCenter(corpse);
+            }
+
             // 地面高度复检（射线检测，节流；模型就绪即生效；冻结后无意义，跳过省性能）
             if (corpse.renderReady && !corpse.physicsFrozen
                     && now - corpse.lastGroundCheckMs > GROUND_CHECK_INTERVAL_MS) {
                 corpse.lastGroundCheckMs = now;
-                double groundY = sampleGroundY(minecraft.level, corpse.x, corpse.y, corpse.z, corpse.groundWorldY);
+                double groundY = sampleGroundY(
+                        minecraft.level, corpse.centerX, corpse.centerY, corpse.centerZ, corpse.groundWorldY);
                 if (Math.abs(groundY - corpse.groundWorldY) > 0.01) {
                     LOGGER.info("[Ragdoll] 地面高度变化: id={} {} -> {}", corpse.id, corpse.groundWorldY, groundY);
                     corpse.groundWorldY = groundY;
@@ -486,9 +502,9 @@ public final class RagdollManager {
             default -> {
                 if (minecraft.player != null) {
                     double radius = ConfigManager.getCorpseKeepRadius();
-                    double dx = corpse.x - minecraft.player.getX();
-                    double dy = corpse.y - minecraft.player.getY();
-                    double dz = corpse.z - minecraft.player.getZ();
+                    double dx = corpse.centerX - minecraft.player.getX();
+                    double dy = corpse.centerY - minecraft.player.getY();
+                    double dz = corpse.centerZ - minecraft.player.getZ();
                     if (dx * dx + dy * dy + dz * dz > radius * radius) {
                         LOGGER.info("[Ragdoll] 超出附近保留半径({} 格)逐出: id={}", (int) radius, corpse.id);
                         return true;
@@ -514,9 +530,9 @@ public final class RagdollManager {
         if (minecraft == null || minecraft.player == null) {
             return false;
         }
-        double dx = corpse.x - minecraft.player.getX();
-        double dy = corpse.y - minecraft.player.getY();
-        double dz = corpse.z - minecraft.player.getZ();
+        double dx = corpse.centerX - minecraft.player.getX();
+        double dy = corpse.centerY - minecraft.player.getY();
+        double dz = corpse.centerZ - minecraft.player.getZ();
         return dx * dx + dy * dy + dz * dz > (double) maxDistance * maxDistance;
     }
 
@@ -624,9 +640,11 @@ public final class RagdollManager {
         // （×20：EMA 是格/tick，FFI 契约要米/秒）
         // 实体已消失（mob 死亡 20 tick 后被移除）时退回登记时的速度快照。
         if (corpse.velocitySamples >= 2) {
-            params[1] = (float) (corpse.emaVelX * 20.0);
-            params[2] = (float) (corpse.emaVelY * 20.0);
-            params[3] = (float) (corpse.emaVelZ * 20.0);
+            float[] handoffVel = sanitizeHandoffVelocity(
+                    corpse.emaVelX * 20.0, corpse.emaVelY * 20.0, corpse.emaVelZ * 20.0);
+            params[1] = handoffVel[0];
+            params[2] = handoffVel[1];
+            params[3] = handoffVel[2];
         }
         LivingEntity source = corpse.sourceEntity;
         if (source != null && !source.isRemoved()) {
@@ -649,6 +667,48 @@ public final class RagdollManager {
         LOGGER.info("[Ragdoll] 布娃娃启用: id={} 交接速度=({}, {}, {}) m/s",
                 corpse.id, params[1], params[2], params[3]);
         return true;
+    }
+
+    /**
+     * 过滤 MC 原版受击死亡的固定轻击退/上跳脉冲：
+     * - 普通水平速度/轻击退（≤9 m/s）只保留温和惯性，让尸体顺势原地倒下而非满场飞；
+     * - 仅强击退/爆炸（>9 m/s）或高空下坠保留较明显初速度，并设安全上限。
+     */
+    private static float[] sanitizeHandoffVelocity(double vx, double vy, double vz) {
+        double safeVx = Double.isFinite(vx) ? vx : 0.0;
+        double safeVy = Double.isFinite(vy) ? vy : 0.0;
+        double safeVz = Double.isFinite(vz) ? vz : 0.0;
+
+        double horiz = Math.hypot(safeVx, safeVz);
+        double outVx = 0.0;
+        double outVz = 0.0;
+        if (horiz > 1e-4) {
+            double targetHoriz;
+            if (horiz <= 2.4) {
+                targetHoriz = horiz * 0.25;
+            } else if (horiz <= 9.0) {
+                targetHoriz = 0.6 + (horiz - 2.4) * 0.30;
+            } else {
+                targetHoriz = Math.min(2.58 + (horiz - 9.0) * 0.55, 7.5);
+            }
+            double scale = targetHoriz / horiz;
+            outVx = safeVx * scale;
+            outVz = safeVz * scale;
+        }
+
+        double outVy;
+        if (safeVy >= 0.0) {
+            // 原版普通攻击死亡默认自带 ~0.4 格/tick（8 m/s）向上小跳，常规致死大幅压低避免浮空抛飞
+            if (safeVy <= 8.5) {
+                outVy = Math.max(0.0, (safeVy - 2.5) * 0.14);
+            } else {
+                outVy = Math.min(0.84 + (safeVy - 8.5) * 0.45, 5.5);
+            }
+        } else {
+            // 坠落死亡保留向下重力惯性
+            outVy = Math.max(safeVy * 0.85, -14.0);
+        }
+        return new float[]{(float) outVx, (float) outVy, (float) outVz};
     }
 
     // ========================================================================
@@ -684,7 +744,10 @@ public final class RagdollManager {
             double dx = corpse.x - cameraX;
             double dy = corpse.y - cameraY;
             double dz = corpse.z - cameraZ;
-            double distanceSquared = dx * dx + dy * dy + dz * dz;
+            double cdx = corpse.centerX - cameraX;
+            double cdy = corpse.centerY - cameraY;
+            double cdz = corpse.centerZ - cameraZ;
+            double distanceSquared = cdx * cdx + cdy * cdy + cdz * cdz;
             boolean visible = distanceSquared <= RENDER_CULL_DISTANCE_SQ;
 
             Matrix4f transform = new Matrix4f()
@@ -737,7 +800,7 @@ public final class RagdollManager {
         }
         try {
             corpse.packedLight = LightCoordsUtil.getLightCoords(level,
-                    BlockPos.containing(corpse.x, corpse.y + 0.5, corpse.z));
+                    BlockPos.containing(corpse.centerX, corpse.centerY + 0.25, corpse.centerZ));
         } catch (RuntimeException exception) {
             corpse.packedLight = LightCoordsUtil.FULL_BRIGHT;
         }
@@ -958,15 +1021,14 @@ public final class RagdollManager {
         double pz;
         Corpse corpse = findCorpseForEntity(minecraft.player);
         if (corpse != null) {
-            px = corpse.x;
-            py = corpse.y;
-            pz = corpse.z;
+            px = corpse.centerX;
+            py = corpse.centerY + (corpse.ragdollReady ? 0.35 : 1.0);
+            pz = corpse.centerZ;
         } else {
             px = minecraft.player.getX();
-            py = minecraft.player.getY();
+            py = minecraft.player.getY() + 1.0;
             pz = minecraft.player.getZ();
         }
-        py += 1.0;
 
         // 期望相机位置 = 支点 - 视线 × 距离；被地形挡住时像原版第三人称一样拉近
         double radYaw = Math.toRadians(deathCamYaw);
@@ -1122,6 +1184,33 @@ public final class RagdollManager {
     // 那是 Error 不是 Exception，必须单独兜住，否则整个客户端会被带崩。
     // 兜住之后的表现是：尸体照常渲染与播死亡动画，只是没有布娃娃物理。
     // ========================================================================
+
+    private void syncCorpseCenter(Corpse corpse) {
+        long handle = handleOf(corpse);
+        if (handle == 0L) {
+            return;
+        }
+        float[] offset = new float[3];
+        try {
+            if (!ragdollPort.getRagdollCenterOffset(handle, offset)) {
+                return;
+            }
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (!Float.isFinite(offset[0]) || !Float.isFinite(offset[1]) || !Float.isFinite(offset[2])) {
+            return;
+        }
+        double rad = -Math.toRadians(corpse.yawDegrees);
+        double cos = Math.cos(rad);
+        double sin = Math.sin(rad);
+        double sx = offset[0] * corpse.unitToMeter;
+        double sy = offset[1] * corpse.unitToMeter;
+        double sz = offset[2] * corpse.unitToMeter;
+        corpse.centerX = corpse.x + sx * cos + sz * sin;
+        corpse.centerY = corpse.y + sy;
+        corpse.centerZ = corpse.z - sx * sin + sz * cos;
+    }
 
     private void safeSetRagdollGround(long handle, float groundLocalY) {
         try {

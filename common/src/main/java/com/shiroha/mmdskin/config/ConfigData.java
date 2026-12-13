@@ -76,6 +76,16 @@ public class ConfigData {
     public boolean physicsDebugLog = false;
     /** 手臂自动避让（默认关闭：防止手臂/手掌穿入躯干或裙摆刚体）。 */
     public boolean physicsArmAvoidanceEnabled = false;
+    /** 手臂避让额外距离偏移（-0.35 ~ +0.80，默认 0.05）。 */
+    public float physicsArmAvoidanceDistance = 0.05f;
+    /** 衣物/裙摆防腿穿模（默认关闭：物理步进后由腿部胶囊抵开穿入腿部的动态裙摆刚体）。 */
+    public boolean physicsClothLegCollisionEnabled = false;
+    /** 静止物理防抖稳定（默认开启：抑制待机/静止时的微小抖动并休眠省电）。 */
+    public boolean physicsIdleStabilizeEnabled = true;
+    /** 身体组件全局防穿模（默认开启：用躯干/骨盆/胸/头/手臂胶囊抵开穿入身体的衣物、裙摆与长发）。 */
+    public boolean physicsGlobalCollisionEnabled = true;
+    /** 物理求解器模式（false=标准防穿模求解器[默认]，true=柔顺消抖求解器）。 */
+    public boolean physicsSoftSolverEnabled = false;
     public int maxPhysicsModelsPerFrame = 10;
     public float physicsLodMaxDistance = 24.0f;
 

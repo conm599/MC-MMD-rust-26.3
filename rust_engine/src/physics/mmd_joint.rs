@@ -7,7 +7,9 @@ use glam::{Mat4, Quat, Vec3};
 
 use mmd::pmx::joint::Joint as PmxJoint;
 
-use super::bullet_ffi::{BulletConstraint, BulletRigidBody, BT_CONSTRAINT_STOP_ERP};
+use super::bullet_ffi::{
+    BulletConstraint, BulletRigidBody, BT_CONSTRAINT_STOP_CFM, BT_CONSTRAINT_STOP_ERP,
+};
 
 /// MMD 关节数据
 pub struct MmdJointData {
@@ -32,6 +34,7 @@ impl MmdJointData {
         rb_b: &BulletRigidBody,
         rb_a_initial_transform: Mat4,
         rb_b_initial_transform: Mat4,
+        soft_solver: bool,
     ) -> Self {
         let position = Vec3::new(
             pmx_joint.position[0],
@@ -73,8 +76,14 @@ impl MmdJointData {
 
         // 配置约束参数（仅在创建成功时）
         if let Some(ref c) = constraint {
+            if soft_solver {
+                c.use_frame_offset(true);
+            }
             for axis in 0..6 {
                 c.set_param(BT_CONSTRAINT_STOP_ERP, 0.475, axis);
+                if soft_solver {
+                    c.set_param(BT_CONSTRAINT_STOP_CFM, 0.005, axis);
+                }
             }
 
             c.set_linear_lower_limit(
@@ -110,8 +119,16 @@ impl MmdJointData {
 
             for i in 0..3 {
                 let stiffness = pmx_joint.rotation_spring[i];
-                c.set_stiffness(i as i32 + 3, stiffness);
-                c.enable_spring(i as i32 + 3, true);
+                if !soft_solver || stiffness.abs() > 1e-6 {
+                    c.set_stiffness(i as i32 + 3, stiffness);
+                    c.enable_spring(i as i32 + 3, true);
+                } else {
+                    c.enable_spring(i as i32 + 3, false);
+                }
+            }
+
+            if soft_solver {
+                c.set_equilibrium_point();
             }
         }
 

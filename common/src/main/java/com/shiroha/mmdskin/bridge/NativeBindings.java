@@ -76,6 +76,16 @@ final class NativeBindings {
 
     static native void SetPhysicsArmAvoidanceEnabled(boolean enabled);
 
+    static native void SetPhysicsArmAvoidanceDistance(float distance);
+
+    static native void SetPhysicsClothLegCollisionEnabled(boolean enabled);
+
+    static native void SetPhysicsIdleStabilizeEnabled(boolean enabled);
+
+    static native void SetPhysicsGlobalCollisionEnabled(boolean enabled);
+
+    static native void SetPhysicsSoftSolverEnabled(boolean enabled);
+
     static native boolean RagdollEnable(long modelHandle, float[] params);
 
     static native void RagdollSetFrozen(long modelHandle, boolean frozen);
@@ -91,6 +101,8 @@ final class NativeBindings {
     static native boolean RagdollIsActive(long modelHandle);
 
     static native String RagdollGetDebugInfo(long modelHandle);
+
+    static native boolean RagdollGetCenterOffset(long modelHandle, float[] out3);
 
     static native boolean IsMaterialVisible(long modelHandle, int materialIndex);
 

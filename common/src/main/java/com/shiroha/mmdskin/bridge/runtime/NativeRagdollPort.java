@@ -48,4 +48,9 @@ public interface NativeRagdollPort {
 
     /** JSON 调试串。 */
     String getRagdollDebugInfo(long modelHandle);
+
+    /** 查询布娃娃身体中心点相对模型原点的局部偏移（out3: x, y, z），未激活返回 false。 */
+    default boolean getRagdollCenterOffset(long modelHandle, float[] out3) {
+        return false;
+    }
 }

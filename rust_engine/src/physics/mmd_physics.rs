@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 use mmd::pmx::joint::Joint as PmxJoint;
 use mmd::pmx::rigid_body::RigidBody as PmxRigidBody;
@@ -14,6 +14,28 @@ use super::bullet_ffi::{self, BulletWorld};
 use super::config::{get_config, PhysicsConfig};
 use super::mmd_joint::MmdJointData;
 use super::mmd_rigid_body::{MmdRigidBodyData, PhysicsMode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapsuleKind {
+    Torso,
+    Head,
+    LeftArm,
+    RightArm,
+    Leg,
+}
+
+#[derive(Debug, Clone)]
+struct DynamicBodyMeta {
+    rb_idx: usize,
+    radius: f32,
+    half_len: f32,
+    half_width: f32,
+    is_cloth: bool,
+    is_head_accessory: bool,
+    is_left_arm_accessory: bool,
+    is_right_arm_accessory: bool,
+    rest_outward_pelvis: Vec3,
+}
 
 /// MMD 物理世界管理器（Bullet3 引擎）
 ///
@@ -40,6 +62,28 @@ pub struct MMDPhysics {
 
     /// 上一帧模型世界位置（用于计算移动速度实现惯性）
     prev_model_position: Option<Vec3>,
+
+    // --- 静止防抖与休眠追踪（零每帧堆分配） ---
+    prev_kinematic_positions: Vec<(usize, Vec3)>,
+    prev_dynamic_transforms: Vec<Option<Mat4>>,
+    last_world_speed_sq: f32,
+    last_max_kin_delta_sq: f32,
+    last_max_dyn_lin_sq: f32,
+    last_max_dyn_ang_sq: f32,
+    last_collision_pushed: bool,
+    idle_settled_frames: u32,
+
+    // --- 全局身体与裙腿防穿模缓存（零每帧堆分配） ---
+    body_collision_initialized: bool,
+    pelvis_bone_idx: Option<usize>,
+    pelvis_rest_rot_inv: Mat3,
+    torso_bone_indices: [Option<usize>; 5], // [pelvis, spine, chest, neck, head]
+    arm_chains: [Option<(usize, usize, Option<usize>)>; 2],
+    leg_chains: [Option<(usize, usize, Option<usize>)>; 2],
+    dynamic_body_meta: Vec<DynamicBodyMeta>,
+    dynamic_rb_order: Vec<usize>,
+    cloth_body_set: HashSet<usize>,
+    last_soft_solver_enabled: bool,
 }
 
 impl MMDPhysics {
@@ -57,6 +101,7 @@ impl MMDPhysics {
             -98.0
         };
         let world = BulletWorld::new(0.0, safe_gravity, 0.0)?;
+        Self::apply_solver_mode(&world, config.soft_solver_enabled);
 
         if config.debug_log {
             log::info!(
@@ -75,6 +120,24 @@ impl MMDPhysics {
             dynamic_bone_indices: HashSet::new(),
             dynamic_bone_buf: Vec::new(),
             prev_model_position: None,
+            prev_kinematic_positions: Vec::new(),
+            prev_dynamic_transforms: Vec::new(),
+            last_world_speed_sq: 0.0,
+            last_max_kin_delta_sq: 0.0,
+            last_max_dyn_lin_sq: 0.0,
+            last_max_dyn_ang_sq: 0.0,
+            last_collision_pushed: false,
+            idle_settled_frames: 0,
+            body_collision_initialized: false,
+            pelvis_bone_idx: None,
+            pelvis_rest_rot_inv: Mat3::IDENTITY,
+            torso_bone_indices: [None; 5],
+            arm_chains: [None, None],
+            leg_chains: [None, None],
+            dynamic_body_meta: Vec::new(),
+            dynamic_rb_order: Vec::new(),
+            cloth_body_set: HashSet::new(),
+            last_soft_solver_enabled: config.soft_solver_enabled,
         })
     }
 
@@ -154,8 +217,14 @@ impl MMDPhysics {
                     }
                 };
 
-                let joint_data =
-                    MmdJointData::from_pmx(pmx_joint, rb_a_body, rb_b_body, rb_a_init, rb_b_init);
+                let joint_data = MmdJointData::from_pmx(
+                    pmx_joint,
+                    rb_a_body,
+                    rb_b_body,
+                    rb_a_init,
+                    rb_b_init,
+                    config.soft_solver_enabled,
+                );
 
                 // 先存入 Vec，再添加到世界
                 self.joints.push(joint_data);
@@ -182,6 +251,39 @@ impl MMDPhysics {
             .reserve(self.dynamic_bone_indices.len());
 
         self.world.set_kinematic_filter(config.kinematic_filter);
+        Self::apply_solver_mode(&self.world, config.soft_solver_enabled);
+        self.last_soft_solver_enabled = config.soft_solver_enabled;
+
+        // 先记录动态刚体元数据并预分配防抖/运动学缓存，在首次防穿模求解时补全骨骼层级与部位识别
+        self.dynamic_body_meta.clear();
+        self.dynamic_rb_order.clear();
+        self.cloth_body_set.clear();
+        self.prev_dynamic_transforms.resize(self.rigid_bodies.len(), None);
+        self.prev_kinematic_positions.clear();
+        for (idx, rb_data) in self.rigid_bodies.iter().enumerate() {
+            if rb_data.physics_mode == PhysicsMode::FollowBone {
+                self.prev_kinematic_positions
+                    .push((idx, rb_data.initial_transform.w_axis.truncate()));
+                continue;
+            }
+            if let Some(pmx_rb) = pmx_rigid_bodies.get(idx) {
+                let radius = pmx_rb.size[0].max(pmx_rb.size[2]).clamp(0.16, 0.85);
+                let half_len = pmx_rb.size[1].max(pmx_rb.size[0]).clamp(0.16, 1.60);
+                let half_width = pmx_rb.size[0].clamp(0.10, 0.85);
+                self.dynamic_body_meta.push(DynamicBodyMeta {
+                    rb_idx: idx,
+                    radius,
+                    half_len,
+                    half_width,
+                    is_cloth: false,
+                    is_head_accessory: false,
+                    is_left_arm_accessory: false,
+                    is_right_arm_accessory: false,
+                    rest_outward_pelvis: Vec3::ZERO,
+                });
+                self.dynamic_rb_order.push(idx);
+            }
+        }
 
         let (kinematic_count, dynamic_count, dynamic_bone_count) =
             self.rigid_bodies
@@ -245,7 +347,8 @@ impl MMDPhysics {
         };
         let curr_pos = model_transform.w_axis.truncate();
         if !curr_pos.is_finite() {
-            self.sync_bodies(bone_transforms);
+            self.last_world_speed_sq = 0.0;
+            self.last_max_kin_delta_sq = self.sync_bodies_tracking_delta(bone_transforms);
             return;
         }
 
@@ -256,14 +359,23 @@ impl MMDPhysics {
             Vec3::ZERO
         };
         self.prev_model_position = Some(curr_pos);
+        self.last_world_speed_sq = model_velocity.length_squared();
 
-        // 第一步：同步运动学刚体位置
-        self.sync_bodies(bone_transforms);
+        // 第一步：同步运动学刚体位置并追踪运动学位移幅度
+        let max_kin_delta_sq = self.sync_bodies_tracking_delta(bone_transforms);
+        self.last_max_kin_delta_sq = max_kin_delta_sq;
+
+        if !config.idle_stabilize_enabled
+            || self.last_world_speed_sq >= 0.002
+            || max_kin_delta_sq >= 0.000025
+        {
+            self.idle_settled_frames = 0;
+        }
 
         // 第二步：给动态刚体施加惯性力
-        if config.inertia_strength > 0.0 && model_velocity.length_squared() > 1e-8 {
+        if config.inertia_strength > 0.0 && self.last_world_speed_sq > 1e-8 {
             // 钳制世界速度（20 blocks/s 覆盖疾跑+速度药水，超出视为传送）
-            let speed_sq = model_velocity.length_squared();
+            let speed_sq = self.last_world_speed_sq;
             let max_speed = 20.0_f32;
             let world_vel = if speed_sq > max_speed * max_speed {
                 model_velocity * (max_speed / speed_sq.sqrt())
@@ -286,15 +398,38 @@ impl MMDPhysics {
             // 确保单个物理子步内速度增量不超过 max_linear_velocity
             let max_accel = config.max_linear_velocity * self.fps;
 
-            // F = m * v / dt，再钳制力大小防止衣服拉伸
-            for rb_data in &self.rigid_bodies {
+            // F = m * v / dt，再钳制力大小防止衣服拉伸；
+            // 开启防腿/全局穿模时抑制裙摆被风/下落惯性推穿身体或大腿的幅度
+            for (rb_idx, rb_data) in self.rigid_bodies.iter().enumerate() {
                 if rb_data.physics_mode == PhysicsMode::FollowBone {
                     continue;
                 }
                 if let Some(ref body) = rb_data.bullet_body {
                     let mass = body.get_mass();
                     if mass > 0.0 {
-                        let mut force = inertia_vel * mass / dt;
+                        let effective_vel = if self.cloth_body_set.contains(&rb_idx) {
+                            let h_scale = if config.cloth_leg_collision_enabled {
+                                0.14
+                            } else if config.global_collision_enabled {
+                                0.70
+                            } else {
+                                1.0
+                            };
+                            let up_scale = if config.global_collision_enabled {
+                                0.55
+                            } else {
+                                1.0
+                            };
+                            let vy = if inertia_vel.y > 0.0 {
+                                inertia_vel.y * up_scale
+                            } else {
+                                inertia_vel.y
+                            };
+                            Vec3::new(inertia_vel.x * h_scale, vy, inertia_vel.z * h_scale)
+                        } else {
+                            inertia_vel
+                        };
+                        let mut force = effective_vel * mass / dt;
                         // 钳制力：限制加速度上限
                         let max_force = max_accel * mass;
                         let force_sq = force.length_squared();
@@ -308,14 +443,50 @@ impl MMDPhysics {
         }
     }
 
-    /// 步进物理模拟（Bullet3 stepSimulation）+ 速度钳制
+    fn sync_bodies_tracking_delta(&mut self, bone_transforms: &[Mat4]) -> f32 {
+        let mut max_delta_sq = 0.0_f32;
+        for (rb_idx, prev_pos) in &mut self.prev_kinematic_positions {
+            let Some(rb_data) = self.rigid_bodies.get(*rb_idx) else {
+                continue;
+            };
+            let bone_idx = rb_data.bone_index;
+            if bone_idx < 0 || (bone_idx as usize) >= bone_transforms.len() {
+                continue;
+            }
+            if let Some(ref body) = rb_data.bullet_body {
+                let bone_left = super::inv_z(bone_transforms[bone_idx as usize]);
+                let body_matrix = rb_data.compute_body_matrix(bone_left);
+                let new_pos = body_matrix.w_axis.truncate();
+                if new_pos.is_finite() {
+                    let d_sq = (new_pos - *prev_pos).length_squared();
+                    if d_sq > max_delta_sq {
+                        max_delta_sq = d_sq;
+                    }
+                    *prev_pos = new_pos;
+                }
+                body.set_transform(body_matrix);
+            }
+        }
+        max_delta_sq
+    }
+
+    /// 步进物理模拟（Bullet3 stepSimulation）+ 速度钳制 + 静止防抖稳定
     ///
     /// Bullet3 没有内置全局速度限制，需在每步后手动截断超速刚体，
-    /// 防止卡顿帧或极端力导致的物理爆炸。
-    pub fn step_simulation(&self, delta_time: f32, config: &PhysicsConfig) {
+    /// 防止卡顿帧或极端力导致的物理爆炸；完全静止且稳定后自动跳过子步休眠省电。
+    pub fn step_simulation(&mut self, delta_time: f32, config: &PhysicsConfig) {
         if !delta_time.is_finite() || delta_time <= 0.0 {
             return;
         }
+        if config.soft_solver_enabled != self.last_soft_solver_enabled {
+            Self::apply_solver_mode(&self.world, config.soft_solver_enabled);
+            self.last_soft_solver_enabled = config.soft_solver_enabled;
+            self.idle_settled_frames = 0;
+        }
+        if config.idle_stabilize_enabled && self.idle_settled_frames >= 15 {
+            return;
+        }
+
         let dt = delta_time.clamp(0.001, 0.1);
         let fixed_dt = 1.0 / self.fps.max(1.0);
         self.world
@@ -336,31 +507,72 @@ impl MMDPhysics {
         };
         let max_lin_sq = max_lin * max_lin;
         let max_ang_sq = max_ang * max_ang;
+        let is_low_motion = config.idle_stabilize_enabled
+            && self.last_world_speed_sq < 0.002
+            && self.last_max_kin_delta_sq < 0.0004;
+
+        let mut max_dyn_lin_sq = 0.0_f32;
+        let mut max_dyn_ang_sq = 0.0_f32;
 
         for rb_data in &self.rigid_bodies {
             if rb_data.physics_mode == PhysicsMode::FollowBone {
                 continue;
             }
             if let Some(ref body) = rb_data.bullet_body {
-                let lin_vel = body.get_linear_velocity();
-                let lin_sq = lin_vel.length_squared();
+                let mut lin_vel = body.get_linear_velocity();
+                let mut lin_sq = lin_vel.length_squared();
                 if !lin_vel.is_finite() {
+                    lin_vel = Vec3::ZERO;
+                    lin_sq = 0.0;
                     body.set_linear_velocity(0.0, 0.0, 0.0);
                 } else if lin_sq > max_lin_sq {
-                    let clamped = lin_vel * (max_lin / lin_sq.sqrt());
-                    body.set_linear_velocity(clamped.x, clamped.y, clamped.z);
+                    lin_vel *= max_lin / lin_sq.sqrt();
+                    lin_sq = max_lin_sq;
+                    body.set_linear_velocity(lin_vel.x, lin_vel.y, lin_vel.z);
                 }
 
-                let ang_vel = body.get_angular_velocity();
-                let ang_sq = ang_vel.length_squared();
+                let mut ang_vel = body.get_angular_velocity();
+                let mut ang_sq = ang_vel.length_squared();
                 if !ang_vel.is_finite() {
+                    ang_vel = Vec3::ZERO;
+                    ang_sq = 0.0;
                     body.set_angular_velocity(0.0, 0.0, 0.0);
                 } else if ang_sq > max_ang_sq {
-                    let clamped = ang_vel * (max_ang / ang_sq.sqrt());
-                    body.set_angular_velocity(clamped.x, clamped.y, clamped.z);
+                    ang_vel *= max_ang / ang_sq.sqrt();
+                    ang_sq = max_ang_sq;
+                    body.set_angular_velocity(ang_vel.x, ang_vel.y, ang_vel.z);
+                }
+
+                if is_low_motion {
+                    // 静止或轻呼吸待机下抑制 6DOF 约束 ERP 残余微抖，较大幅度回落仍保留自然惯性
+                    if lin_sq < 0.025 && ang_sq < 0.02 {
+                        lin_vel = Vec3::ZERO;
+                        ang_vel = Vec3::ZERO;
+                        lin_sq = 0.0;
+                        ang_sq = 0.0;
+                        body.set_linear_velocity(0.0, 0.0, 0.0);
+                        body.set_angular_velocity(0.0, 0.0, 0.0);
+                    } else if lin_sq < 0.64 && ang_sq < 0.49 {
+                        lin_vel *= 0.72;
+                        ang_vel *= 0.72;
+                        lin_sq *= 0.72 * 0.72;
+                        ang_sq *= 0.72 * 0.72;
+                        body.set_linear_velocity(lin_vel.x, lin_vel.y, lin_vel.z);
+                        body.set_angular_velocity(ang_vel.x, ang_vel.y, ang_vel.z);
+                    }
+                }
+
+                if lin_sq > max_dyn_lin_sq {
+                    max_dyn_lin_sq = lin_sq;
+                }
+                if ang_sq > max_dyn_ang_sq {
+                    max_dyn_ang_sq = ang_sq;
                 }
             }
         }
+
+        self.last_max_dyn_lin_sq = max_dyn_lin_sq;
+        self.last_max_dyn_ang_sq = max_dyn_ang_sq;
     }
 
     /// 将动态刚体变换同步回骨骼（babylon-mmd syncBones）
@@ -427,6 +639,18 @@ impl MMDPhysics {
     /// 重置物理系统
     pub fn reset(&mut self) {
         self.prev_model_position = None;
+        self.last_world_speed_sq = 0.0;
+        self.last_max_kin_delta_sq = 0.0;
+        self.last_max_dyn_lin_sq = 0.0;
+        self.last_max_dyn_ang_sq = 0.0;
+        self.last_collision_pushed = false;
+        self.idle_settled_frames = 0;
+        self.prev_dynamic_transforms.fill(None);
+        for (rb_idx, prev_pos) in &mut self.prev_kinematic_positions {
+            if let Some(rb_data) = self.rigid_bodies.get(*rb_idx) {
+                *prev_pos = rb_data.initial_transform.w_axis.truncate();
+            }
+        }
         for rb_data in &self.rigid_bodies {
             if let Some(ref body) = rb_data.bullet_body {
                 body.set_transform(rb_data.initial_transform);
@@ -449,15 +673,29 @@ impl MMDPhysics {
         self.joints.len()
     }
 
-    /// 获取动态刚体关联的骨骼变换（复用内部缓冲区，零堆分配）
+    /// 按骨骼父子拓扑顺序将动态刚体变换同步回骨骼（复用内部缓冲区，零堆分配）
     ///
-    /// 从 Bullet3 读取左手空间变换，通过 inv_z 转回右手空间返回。
+    /// 对 `PhysicsWithBone` 模式，结合已更新的父骨骼全局矩阵推导当前实时枢纽坐标，
+    /// 解决子段裙摆在父段被推开后仍死死钉在原动画腿内坐标的穿模问题。
     pub fn get_dynamic_bone_transforms(
         &mut self,
-        current_bone_transforms: &[Mat4],
+        current_bone_transforms: &mut [Mat4],
+        bone_manager: &crate::skeleton::BoneManager,
+        config: &PhysicsConfig,
     ) -> &[(usize, Mat4)] {
         self.dynamic_bone_buf.clear();
-        for rb_data in &self.rigid_bodies {
+        let is_low_motion = config.idle_stabilize_enabled
+            && !self.last_collision_pushed
+            && self.last_world_speed_sq < 0.002
+            && self.last_max_kin_delta_sq < 0.0004;
+        let settled_sleep = config.idle_stabilize_enabled && self.idle_settled_frames >= 15;
+
+        let order_len = self.dynamic_rb_order.len();
+        for pos in 0..order_len {
+            let rb_idx = self.dynamic_rb_order[pos];
+            let Some(rb_data) = self.rigid_bodies.get(rb_idx) else {
+                continue;
+            };
             if rb_data.physics_mode == PhysicsMode::FollowBone {
                 continue;
             }
@@ -465,29 +703,53 @@ impl MMDPhysics {
             if bone_idx < 0 || (bone_idx as usize) >= current_bone_transforms.len() {
                 continue;
             }
-            if let Some(ref body) = rb_data.bullet_body {
-                let rb_matrix = body.get_transform();
-                if !rb_matrix.is_finite() {
-                    continue;
-                }
-                let new_bone_left = match rb_data.physics_mode {
-                    PhysicsMode::Physics => rb_data.compute_bone_matrix(rb_matrix),
-                    PhysicsMode::PhysicsWithBone => {
-                        let bone_right = current_bone_transforms[bone_idx as usize];
-                        let pos_left = Vec3::new(
-                            bone_right.w_axis.x,
-                            bone_right.w_axis.y,
-                            -bone_right.w_axis.z,
-                        );
-                        rb_data.compute_bone_matrix_rotation_only(rb_matrix, pos_left)
+            let b_idx = bone_idx as usize;
+            let Some(ref body) = rb_data.bullet_body else {
+                continue;
+            };
+
+            let mut rb_matrix = if settled_sleep {
+                self.prev_dynamic_transforms
+                    .get(rb_idx)
+                    .and_then(|opt| *opt)
+                    .unwrap_or_else(|| body.get_transform())
+            } else {
+                body.get_transform()
+            };
+            if !rb_matrix.is_finite() {
+                continue;
+            }
+
+            if !settled_sleep && is_low_motion {
+                if let Some(prev_mat) = self.prev_dynamic_transforms.get(rb_idx).and_then(|opt| *opt) {
+                    let lin_sq = body.get_linear_velocity().length_squared();
+                    let ang_sq = body.get_angular_velocity().length_squared();
+                    if lin_sq < 0.16 && ang_sq < 0.12 && is_micro_delta(&prev_mat, &rb_matrix) {
+                        rb_matrix = prev_mat;
                     }
-                    PhysicsMode::FollowBone => unreachable!(),
-                };
-                let bone_right = super::inv_z(new_bone_left);
-                if bone_right.is_finite() {
-                    self.dynamic_bone_buf
-                        .push((bone_idx as usize, bone_right));
                 }
+            }
+            if rb_idx < self.prev_dynamic_transforms.len() {
+                self.prev_dynamic_transforms[rb_idx] = Some(rb_matrix);
+            }
+
+            let new_bone_left = match rb_data.physics_mode {
+                PhysicsMode::Physics => rb_data.compute_bone_matrix(rb_matrix),
+                PhysicsMode::PhysicsWithBone => {
+                    let pos_right = resolve_hierarchical_bone_origin(
+                        b_idx,
+                        current_bone_transforms,
+                        bone_manager,
+                    );
+                    let pos_left = Vec3::new(pos_right.x, pos_right.y, -pos_right.z);
+                    rb_data.compute_bone_matrix_rotation_only(rb_matrix, pos_left)
+                }
+                PhysicsMode::FollowBone => unreachable!(),
+            };
+            let bone_right = super::inv_z(new_bone_left);
+            if bone_right.is_finite() {
+                current_bone_transforms[b_idx] = bone_right;
+                self.dynamic_bone_buf.push((b_idx, bone_right));
             }
         }
         &self.dynamic_bone_buf
@@ -496,6 +758,549 @@ impl MMDPhysics {
     /// 获取动态骨骼索引集合的引用（构建时已预计算，零分配）
     pub fn get_dynamic_bone_indices(&self) -> &HashSet<usize> {
         &self.dynamic_bone_indices
+    }
+
+    /// 物理步进后：全局身体防穿模（躯干/胸/头/手臂）与裙摆防腿穿模联合投影
+    ///
+    /// - 拓扑排序父优先迭代，实时刷新动态子段骨骼枢纽位置；
+    /// - 对裙摆记录静止期相对骨盆外向基准向量，高速奔跑穿透腿骨中线时直接推回外侧，避免左右翻面锁死；
+    /// - 全局开启时同步用躯干/骨盆/胸/头/手臂胶囊抵开穿入体内与卡住不恢复的衣物或长发。
+    pub fn resolve_body_and_cloth_collisions(
+        &mut self,
+        bone_transforms: &mut [Mat4],
+        bone_manager: &crate::skeleton::BoneManager,
+        config: &PhysicsConfig,
+    ) {
+        self.last_collision_pushed = false;
+        if config.idle_stabilize_enabled && self.idle_settled_frames >= 15 {
+            return;
+        }
+
+        if !self.body_collision_initialized {
+            self.initialize_collision_metadata(bone_transforms, bone_manager);
+        }
+
+        if !config.global_collision_enabled && !config.cloth_leg_collision_enabled {
+            self.update_idle_settled_counter(config);
+            return;
+        }
+
+        let mut capsules: [Option<(Vec3, Vec3, f32, CapsuleKind)>; 14] = [None; 14];
+        let mut cap_count = 0usize;
+
+        // 估算身材比例，兼容萝莉矮体型与高体型模型
+        let mut body_scale = 1.0_f32;
+        if let (Some(pelvis_idx), Some(head_idx)) =
+            (self.torso_bone_indices[0], self.torso_bone_indices[4])
+        {
+            if let (Some(pm), Some(hm)) =
+                (bone_transforms.get(pelvis_idx), bone_transforms.get(head_idx))
+            {
+                if pm.is_finite() && hm.is_finite() {
+                    let torso_h = (hm.w_axis.truncate() - pm.w_axis.truncate()).length();
+                    if torso_h > 0.5 {
+                        body_scale = (torso_h / 7.2).clamp(0.45, 2.0);
+                    }
+                }
+            }
+        }
+
+        if config.global_collision_enabled {
+            // 躯干/骨盆/胸/颈分段胶囊
+            let torso_radii = [0.92 * body_scale, 0.88 * body_scale, 0.60 * body_scale];
+            let chain_bones: Vec<usize> = self
+                .torso_bone_indices
+                .iter()
+                .take(4)
+                .flatten()
+                .copied()
+                .collect();
+            for pair in chain_bones.windows(2).take(3) {
+                if cap_count >= capsules.len() {
+                    break;
+                }
+                if let (Some(m0), Some(m1)) =
+                    (bone_transforms.get(pair[0]), bone_transforms.get(pair[1]))
+                {
+                    if m0.is_finite() && m1.is_finite() {
+                        let a_rh = m0.w_axis.truncate();
+                        let b_rh = m1.w_axis.truncate();
+                        if (b_rh - a_rh).length_squared() > 0.04 {
+                            let idx_r = cap_count.min(torso_radii.len() - 1);
+                            capsules[cap_count] = Some((
+                                Vec3::new(a_rh.x, a_rh.y, -a_rh.z),
+                                Vec3::new(b_rh.x, b_rh.y, -b_rh.z),
+                                torso_radii[idx_r],
+                                CapsuleKind::Torso,
+                            ));
+                            cap_count += 1;
+                        }
+                    }
+                }
+            }
+
+            // 头部胶囊
+            if let Some(head_idx) = self.torso_bone_indices[4] {
+                if let Some(hm) = bone_transforms.get(head_idx) {
+                    if hm.is_finite() && cap_count < capsules.len() {
+                        let head_rh = hm.w_axis.truncate();
+                        let up_rh = hm.y_axis.truncate().normalize_or_zero();
+                        let top_rh = head_rh + up_rh * (1.25 * body_scale);
+                        capsules[cap_count] = Some((
+                            Vec3::new(head_rh.x, head_rh.y, -head_rh.z),
+                            Vec3::new(top_rh.x, top_rh.y, -top_rh.z),
+                            0.85 * body_scale,
+                            CapsuleKind::Head,
+                        ));
+                        cap_count += 1;
+                    }
+                }
+            }
+
+            // 双臂胶囊
+            for (arm_side, chain) in self.arm_chains.iter().enumerate() {
+                let Some((upper, elbow, wrist_opt)) = *chain else {
+                    continue;
+                };
+                let kind = if arm_side == 0 {
+                    CapsuleKind::LeftArm
+                } else {
+                    CapsuleKind::RightArm
+                };
+                if let (Some(m_u), Some(m_e)) =
+                    (bone_transforms.get(upper), bone_transforms.get(elbow))
+                {
+                    if m_u.is_finite() && m_e.is_finite() && cap_count < capsules.len() {
+                        let u_rh = m_u.w_axis.truncate();
+                        let e_rh = m_e.w_axis.truncate();
+                        let u_lh = Vec3::new(u_rh.x, u_rh.y, -u_rh.z);
+                        let e_lh = Vec3::new(e_rh.x, e_rh.y, -e_rh.z);
+                        capsules[cap_count] = Some((u_lh, e_lh, 0.42 * body_scale, kind));
+                        cap_count += 1;
+
+                        if let Some(wrist) = wrist_opt {
+                            if let Some(m_w) = bone_transforms.get(wrist) {
+                                if m_w.is_finite() && cap_count < capsules.len() {
+                                    let w_rh = m_w.w_axis.truncate();
+                                    let w_lh = Vec3::new(w_rh.x, w_rh.y, -w_rh.z);
+                                    capsules[cap_count] =
+                                        Some((e_lh, w_lh, 0.34 * body_scale, kind));
+                                    cap_count += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if config.cloth_leg_collision_enabled {
+            for chain in self.leg_chains.iter().flatten() {
+                let Some(hip_mat) = bone_transforms.get(chain.0) else { continue; };
+                let Some(knee_mat) = bone_transforms.get(chain.1) else { continue; };
+                if !hip_mat.is_finite() || !knee_mat.is_finite() {
+                    continue;
+                }
+                let hip_rh = hip_mat.w_axis.truncate();
+                let knee_rh = knee_mat.w_axis.truncate();
+                let thigh_len = (knee_rh - hip_rh).length();
+                if thigh_len < 0.2 {
+                    continue;
+                }
+                let leg_scale = (thigh_len / 4.2).clamp(0.4, 2.0);
+                let hip_lh = Vec3::new(hip_rh.x, hip_rh.y, -hip_rh.z);
+                let knee_lh = Vec3::new(knee_rh.x, knee_rh.y, -knee_rh.z);
+                if cap_count < capsules.len() {
+                    capsules[cap_count] =
+                        Some((hip_lh, knee_lh, 0.88 * leg_scale, CapsuleKind::Leg));
+                    cap_count += 1;
+                }
+
+                if let Some(ankle_idx) = chain.2 {
+                    if let Some(ankle_mat) = bone_transforms.get(ankle_idx) {
+                        if ankle_mat.is_finite() && cap_count < capsules.len() {
+                            let ankle_rh = ankle_mat.w_axis.truncate();
+                            let ankle_lh = Vec3::new(ankle_rh.x, ankle_rh.y, -ankle_rh.z);
+                            capsules[cap_count] =
+                                Some((knee_lh, ankle_lh, 0.66 * leg_scale, CapsuleKind::Leg));
+                            cap_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        if cap_count == 0 || self.dynamic_body_meta.is_empty() {
+            self.update_idle_settled_counter(config);
+            return;
+        }
+
+        let pelvis_rot_lh = self
+            .pelvis_bone_idx
+            .and_then(|idx| bone_transforms.get(idx))
+            .filter(|m| m.is_finite())
+            .map(|m| Mat3::from_mat4(super::inv_z(*m)) * self.pelvis_rest_rot_inv)
+            .unwrap_or(Mat3::IDENTITY);
+
+        // 4 轮拓扑前向投影：实时把父级旋转后移位传给子级枢纽，强力压制跑步时的约束回弹
+        for pass in 0..4 {
+            for meta in &self.dynamic_body_meta {
+                if !config.global_collision_enabled && !meta.is_cloth {
+                    continue;
+                }
+                let Some(rb_data) = self.rigid_bodies.get(meta.rb_idx) else { continue; };
+                let Some(ref body) = rb_data.bullet_body else { continue; };
+                let mut rb_mat = body.get_transform();
+                if !rb_mat.is_finite() {
+                    continue;
+                }
+                let bone_idx = rb_data.bone_index;
+                let bone_pivot_lh = if bone_idx >= 0 && (bone_idx as usize) < bone_transforms.len() {
+                    let b_idx = bone_idx as usize;
+                    let origin_rh = if rb_data.physics_mode == PhysicsMode::PhysicsWithBone {
+                        resolve_hierarchical_bone_origin(b_idx, bone_transforms, bone_manager)
+                    } else {
+                        bone_transforms[b_idx].w_axis.truncate()
+                    };
+                    if origin_rh.is_finite() {
+                        Some(Vec3::new(origin_rh.x, origin_rh.y, -origin_rh.z))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let expected_outward_lh = if meta.rest_outward_pelvis.length_squared() > 0.1 {
+                    (pelvis_rot_lh * meta.rest_outward_pelvis).normalize_or_zero()
+                } else {
+                    Vec3::ZERO
+                };
+
+                let orig_pos = rb_mat.w_axis.truncate();
+                let down_axis = -rb_mat.y_axis.truncate().normalize_or_zero();
+                let side_axis = rb_mat.x_axis.truncate().normalize_or_zero();
+
+                let mut sample_pts = [Vec3::ZERO; 6];
+                sample_pts[0] = orig_pos;
+                sample_pts[1] = orig_pos + down_axis * (0.35 * meta.half_len);
+                sample_pts[2] = orig_pos + down_axis * (0.70 * meta.half_len);
+                sample_pts[3] = orig_pos + down_axis * meta.half_len;
+                let mut sample_count = 4usize;
+                if meta.is_cloth && meta.half_width > 0.22 && side_axis.length_squared() > 0.5 {
+                    let mid_pt = orig_pos + down_axis * (0.65 * meta.half_len);
+                    sample_pts[4] = mid_pt + side_axis * (0.42 * meta.half_width);
+                    sample_pts[5] = mid_pt - side_axis * (0.42 * meta.half_width);
+                    sample_count = 6;
+                }
+
+                let mut best_penetration = 0.0_f32;
+                let mut best_pt = orig_pos;
+                let mut best_delta = Vec3::ZERO;
+                let mut best_normal = Vec3::ZERO;
+
+                for &pt in sample_pts.iter().take(sample_count) {
+                    let mut cur = pt;
+                    for cap in capsules.iter().take(cap_count).flatten() {
+                        let (a, b, cap_r, kind) = *cap;
+                        match kind {
+                            CapsuleKind::Head if meta.is_head_accessory => continue,
+                            CapsuleKind::LeftArm if meta.is_left_arm_accessory => continue,
+                            CapsuleKind::RightArm if meta.is_right_arm_accessory => continue,
+                            CapsuleKind::Leg if !(config.cloth_leg_collision_enabled && meta.is_cloth) => {
+                                continue
+                            }
+                            CapsuleKind::Torso | CapsuleKind::Head | CapsuleKind::LeftArm | CapsuleKind::RightArm
+                                if !config.global_collision_enabled =>
+                            {
+                                continue
+                            }
+                            _ => {}
+                        }
+
+                        let ab = b - a;
+                        let ab_len_sq = ab.length_squared();
+                        if ab_len_sq < 1e-6 {
+                            continue;
+                        }
+                        let t = ((cur - a).dot(ab) / ab_len_sq).clamp(0.0, 1.0);
+                        let closest = a + ab * t;
+                        let diff = cur - closest;
+                        let dist_sq = diff.length_squared();
+                        let min_dist = cap_r + meta.radius * 0.58;
+
+                        // 防穿面翻转检测：如果裙摆已经穿过了腿/躯干中心线到错误一侧，直接推回外侧基准方向！
+                        let flipped_side = meta.is_cloth
+                            && matches!(kind, CapsuleKind::Leg | CapsuleKind::Torso)
+                            && expected_outward_lh.length_squared() > 0.25
+                            && diff.dot(expected_outward_lh) < -0.05
+                            && dist_sq < (min_dist * 1.45) * (min_dist * 1.45);
+
+                        if flipped_side {
+                            let target = closest + expected_outward_lh * min_dist;
+                            let step_delta = target - cur;
+                            let pen = step_delta.length();
+                            cur = target;
+                            let total_delta = cur - pt;
+                            if pen > best_penetration {
+                                best_penetration = pen;
+                                best_pt = pt;
+                                best_delta = total_delta;
+                                best_normal = expected_outward_lh;
+                            }
+                        } else if dist_sq < min_dist * min_dist {
+                            let dist = dist_sq.sqrt();
+                            let n = if dist > 1e-5 {
+                                diff / dist
+                            } else if expected_outward_lh.length_squared() > 0.25 {
+                                expected_outward_lh
+                            } else if let Some(pivot) = bone_pivot_lh {
+                                (pivot - closest).normalize_or_zero()
+                            } else {
+                                Vec3::new(cur.x.signum(), 0.0, 1.0).normalize_or_zero()
+                            };
+                            let pen = min_dist - dist;
+                            cur += n * pen;
+                            let total_delta = cur - pt;
+                            if pen > best_penetration {
+                                best_penetration = pen;
+                                best_pt = pt;
+                                best_delta = total_delta;
+                                best_normal = n;
+                            }
+                        }
+                    }
+                }
+
+                let pushed_pos = orig_pos + best_delta;
+                if best_penetration > 0.0 && pushed_pos.is_finite() {
+                    self.last_collision_pushed = true;
+                    if let Some(pivot) = bone_pivot_lh {
+                        let v0 = best_pt - pivot;
+                        let v1 = (best_pt + best_delta) - pivot;
+                        if v0.length_squared() > 1e-4 && v1.length_squared() > 1e-4 {
+                            let rot_delta =
+                                Quat::from_rotation_arc(v0.normalize(), v1.normalize());
+                            let (_, r, _) = rb_mat.to_scale_rotation_translation();
+                            if r.length_squared() > 1e-6 {
+                                let new_rot = (rot_delta * r.normalize()).normalize();
+                                let new_pos = if rb_data.physics_mode == PhysicsMode::PhysicsWithBone
+                                {
+                                    pivot + rot_delta * (orig_pos - pivot)
+                                } else {
+                                    orig_pos + best_delta
+                                };
+                                rb_mat = Mat4::from_rotation_translation(new_rot, new_pos);
+                            } else {
+                                rb_mat.w_axis = pushed_pos.extend(1.0);
+                            }
+                        } else {
+                            rb_mat.w_axis = pushed_pos.extend(1.0);
+                        }
+                    } else {
+                        rb_mat.w_axis = pushed_pos.extend(1.0);
+                    }
+
+                    if rb_mat.is_finite() {
+                        body.set_transform(rb_mat);
+                        // 实时刷新工作骨骼缓存，让子级裙摆片段在同一轮就拿到父级抬起后的正确枢纽位置
+                        if bone_idx >= 0 && (bone_idx as usize) < bone_transforms.len() {
+                            let b_idx = bone_idx as usize;
+                            let new_bone_left = match rb_data.physics_mode {
+                                PhysicsMode::Physics => rb_data.compute_bone_matrix(rb_mat),
+                                PhysicsMode::PhysicsWithBone => {
+                                    let p_lh = bone_pivot_lh.unwrap_or(orig_pos);
+                                    rb_data.compute_bone_matrix_rotation_only(rb_mat, p_lh)
+                                }
+                                PhysicsMode::FollowBone => unreachable!(),
+                            };
+                            let updated_right = super::inv_z(new_bone_left);
+                            if updated_right.is_finite() {
+                                bone_transforms[b_idx] = updated_right;
+                            }
+                        }
+                    }
+                    if pass == 0 {
+                        let vel = body.get_linear_velocity();
+                        if vel.is_finite() && best_normal.length_squared() > 1e-6 {
+                            let inward = vel.dot(best_normal);
+                            if inward < 0.0 {
+                                let corrected = vel - best_normal * (inward * 1.12);
+                                body.set_linear_velocity(corrected.x, corrected.y, corrected.z);
+                            }
+                        }
+                        let ang = body.get_angular_velocity();
+                        if ang.is_finite() {
+                            body.set_angular_velocity(ang.x * 0.25, ang.y * 0.25, ang.z * 0.25);
+                        }
+                    }
+                }
+            }
+        }
+
+        self.update_idle_settled_counter(config);
+    }
+
+    fn update_idle_settled_counter(&mut self, config: &PhysicsConfig) {
+        if config.idle_stabilize_enabled
+            && !self.last_collision_pushed
+            && self.last_world_speed_sq < 0.002
+            && self.last_max_kin_delta_sq < 0.000025
+            && self.last_max_dyn_lin_sq < 0.04
+            && self.last_max_dyn_ang_sq < 0.03
+        {
+            self.idle_settled_frames = self.idle_settled_frames.saturating_add(1);
+        } else {
+            self.idle_settled_frames = 0;
+        }
+    }
+
+    fn initialize_collision_metadata(
+        &mut self,
+        bone_transforms: &[Mat4],
+        bone_manager: &crate::skeleton::BoneManager,
+    ) {
+        self.body_collision_initialized = true;
+
+        let pelvis_idx = find_any_bone(bone_manager, &["下半身", "腰", "hips", "Hips", "pelvis"]);
+        let spine_idx = find_any_bone(bone_manager, &["上半身", "spine", "Spine"]);
+        let chest_idx = find_any_bone(bone_manager, &["上半身2", "chest", "Chest", "upperChest"]);
+        let neck_idx = find_any_bone(bone_manager, &["首", "neck", "Neck"]);
+        let head_idx = find_any_bone(bone_manager, &["頭", "head", "Head"]);
+
+        self.pelvis_bone_idx = pelvis_idx;
+        self.torso_bone_indices = [pelvis_idx, spine_idx, chest_idx, neck_idx, head_idx];
+
+        let pelvis_rest_mat_lh = pelvis_idx
+            .and_then(|idx| bone_transforms.get(idx))
+            .filter(|m| m.is_finite())
+            .map(|m| super::inv_z(*m))
+            .unwrap_or(Mat4::IDENTITY);
+        let pelvis_rest_inv = if pelvis_rest_mat_lh.determinant().abs() > 1e-6 {
+            pelvis_rest_mat_lh.inverse()
+        } else {
+            Mat4::IDENTITY
+        };
+        self.pelvis_rest_rot_inv = Mat3::from_mat4(pelvis_rest_mat_lh).transpose();
+
+        self.arm_chains[0] = find_leg_chain(
+            bone_manager,
+            &["左腕", "leftUpperArm", "LeftUpperArm"],
+            &["左ひじ", "leftLowerArm", "LeftLowerArm"],
+            &["左手首", "leftHand", "LeftHand"],
+        );
+        self.arm_chains[1] = find_leg_chain(
+            bone_manager,
+            &["右腕", "rightUpperArm", "RightUpperArm"],
+            &["右ひじ", "rightLowerArm", "RightLowerArm"],
+            &["右手首", "rightHand", "RightHand"],
+        );
+        self.leg_chains[0] = find_leg_chain(
+            bone_manager,
+            &["左足", "leftUpperLeg", "LeftUpperLeg"],
+            &["左ひざ", "左膝", "leftLowerLeg", "LeftLowerLeg"],
+            &["左足首", "leftFoot", "LeftFoot"],
+        );
+        self.leg_chains[1] = find_leg_chain(
+            bone_manager,
+            &["右足", "rightUpperLeg", "RightUpperLeg"],
+            &["右ひざ", "右膝", "rightLowerLeg", "RightLowerLeg"],
+            &["右足首", "rightFoot", "RightFoot"],
+        );
+
+        let mut head_descendants = HashSet::new();
+        if let Some(idx) = head_idx {
+            head_descendants.extend(bone_manager.collect_descendants(idx));
+        }
+        let mut left_arm_descendants = HashSet::new();
+        if let Some(idx) = find_any_bone(bone_manager, &["左肩", "左腕", "leftShoulder", "leftUpperArm"]) {
+            left_arm_descendants.extend(bone_manager.collect_descendants(idx));
+        }
+        let mut right_arm_descendants = HashSet::new();
+        if let Some(idx) = find_any_bone(bone_manager, &["右肩", "右腕", "rightShoulder", "rightUpperArm"]) {
+            right_arm_descendants.extend(bone_manager.collect_descendants(idx));
+        }
+        let mut lower_body_descendants = HashSet::new();
+        for root_name in ["下半身", "腰", "hips", "Hips", "pelvis"] {
+            if let Some(idx) = bone_manager.find_bone_by_name(root_name) {
+                lower_body_descendants.extend(bone_manager.collect_descendants(idx));
+            }
+        }
+        let mut leg_and_excluded_bones = HashSet::new();
+        leg_and_excluded_bones.extend(&head_descendants);
+        leg_and_excluded_bones.extend(&left_arm_descendants);
+        leg_and_excluded_bones.extend(&right_arm_descendants);
+        for excl_name in ["左足", "右足", "leftUpperLeg", "rightUpperLeg"] {
+            if let Some(idx) = bone_manager.find_bone_by_name(excl_name) {
+                leg_and_excluded_bones.extend(bone_manager.collect_descendants(idx));
+            }
+        }
+
+        for meta in &mut self.dynamic_body_meta {
+            let Some(rb) = self.rigid_bodies.get(meta.rb_idx) else {
+                continue;
+            };
+            let b_idx_opt = if rb.bone_index >= 0 {
+                Some(rb.bone_index as usize)
+            } else {
+                None
+            };
+            let bone_name = b_idx_opt
+                .and_then(|bi| bone_manager.get_bone(bi))
+                .map(|b| b.name.as_str())
+                .unwrap_or("");
+
+            meta.is_head_accessory = b_idx_opt.is_some_and(|bi| head_descendants.contains(&bi))
+                || is_head_or_hair_name(&rb.name)
+                || is_head_or_hair_name(bone_name);
+            meta.is_left_arm_accessory = b_idx_opt.is_some_and(|bi| left_arm_descendants.contains(&bi));
+            meta.is_right_arm_accessory = b_idx_opt.is_some_and(|bi| right_arm_descendants.contains(&bi));
+
+            let is_non_cloth = is_hair_or_non_cloth_name(&rb.name)
+                || (!bone_name.is_empty() && is_hair_or_non_cloth_name(bone_name))
+                || b_idx_opt.is_some_and(|bi| leg_and_excluded_bones.contains(&bi));
+
+            meta.is_cloth = if is_non_cloth {
+                false
+            } else if is_cloth_or_skirt_name(&rb.name)
+                || (!bone_name.is_empty() && is_cloth_or_skirt_name(bone_name))
+            {
+                true
+            } else {
+                b_idx_opt.is_some_and(|bi| lower_body_descendants.contains(&bi))
+            };
+
+            let rel_pos = pelvis_rest_inv.transform_point3(rb.initial_transform.w_axis.truncate());
+            let horiz = Vec3::new(rel_pos.x, 0.0, rel_pos.z);
+            meta.rest_outward_pelvis = if horiz.length_squared() > 0.02 {
+                horiz.normalize()
+            } else {
+                Vec3::ZERO
+            };
+        }
+
+        let rigid_bodies = &self.rigid_bodies;
+        self.dynamic_body_meta
+            .sort_by_key(|meta| bone_depth_of(rigid_bodies, meta.rb_idx, bone_manager));
+        self.dynamic_rb_order = self
+            .dynamic_body_meta
+            .iter()
+            .map(|m| m.rb_idx)
+            .collect();
+        self.cloth_body_set = self
+            .dynamic_body_meta
+            .iter()
+            .filter(|m| m.is_cloth)
+            .map(|m| m.rb_idx)
+            .collect();
+    }
+
+    fn apply_solver_mode(world: &BulletWorld, soft_solver: bool) {
+        if soft_solver {
+            world.set_solver_params(24, 0.0005, 0.15);
+        } else {
+            world.set_solver_params(10, 0.0, 0.2);
+        }
     }
 
     /// 获取 C++ 侧存活对象计数（调试用）
@@ -530,5 +1335,193 @@ impl Drop for MMDPhysics {
                 stats.constraints, stats.motion_states
             );
         }
+    }
+}
+
+fn find_any_bone(bone_manager: &crate::skeleton::BoneManager, names: &[&str]) -> Option<usize> {
+    names
+        .iter()
+        .find_map(|name| bone_manager.find_bone_by_name(name))
+}
+
+fn bone_depth_of(
+    rigid_bodies: &[MmdRigidBodyData],
+    rb_idx: usize,
+    bone_manager: &crate::skeleton::BoneManager,
+) -> usize {
+    let mut depth = 0usize;
+    if let Some(rb) = rigid_bodies.get(rb_idx) {
+        let mut cur = rb.bone_index;
+        let mut guard = 0usize;
+        while cur >= 0 && guard < 64 {
+            guard += 1;
+            let Some(b) = bone_manager.get_bone(cur as usize) else {
+                break;
+            };
+            depth += 1;
+            cur = b.parent_index;
+        }
+    }
+    depth
+}
+
+#[inline]
+fn resolve_hierarchical_bone_origin(
+    bone_idx: usize,
+    bone_transforms: &[Mat4],
+    bone_manager: &crate::skeleton::BoneManager,
+) -> Vec3 {
+    if let Some(bone) = bone_manager.get_bone(bone_idx) {
+        let parent_idx = bone.parent_index;
+        if parent_idx >= 0 && (parent_idx as usize) < bone_transforms.len() {
+            let parent_global = bone_transforms[parent_idx as usize];
+            if parent_global.is_finite() && bone.local_to_parent.is_finite() {
+                return (parent_global * bone.local_to_parent).w_axis.truncate();
+            }
+        }
+    }
+    bone_transforms
+        .get(bone_idx)
+        .map(|m| m.w_axis.truncate())
+        .unwrap_or(Vec3::ZERO)
+}
+
+#[inline]
+fn is_micro_delta(a: &Mat4, b: &Mat4) -> bool {
+    let pos_diff_sq = (a.w_axis.truncate() - b.w_axis.truncate()).length_squared();
+    if pos_diff_sq > 0.003 * 0.003 {
+        return false;
+    }
+    let qa = Quat::from_mat4(a);
+    let qb = Quat::from_mat4(b);
+    let dot = qa.dot(qb).abs().clamp(0.0, 1.0);
+    dot > 0.999985 // ~0.0055 rad (~0.31 deg)
+}
+
+fn is_head_or_hair_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("髪")
+        || lower.contains("hair")
+        || lower.contains("頭")
+        || lower.contains("head")
+        || lower.contains("耳")
+        || lower.contains("ear")
+        || lower.contains("ツイン")
+        || lower.contains("あほ毛")
+}
+
+fn find_leg_chain(
+    bone_manager: &crate::skeleton::BoneManager,
+    hip_names: &[&str],
+    knee_names: &[&str],
+    ankle_names: &[&str],
+) -> Option<(usize, usize, Option<usize>)> {
+    let hip = hip_names
+        .iter()
+        .find_map(|name| bone_manager.find_bone_by_name(name))?;
+    let knee = knee_names
+        .iter()
+        .find_map(|name| bone_manager.find_bone_by_name(name))?;
+    let ankle = ankle_names
+        .iter()
+        .find_map(|name| bone_manager.find_bone_by_name(name));
+    Some((hip, knee, ankle))
+}
+
+fn is_hair_or_non_cloth_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("髪")
+        || lower.contains("hair")
+        || lower.contains("頭")
+        || lower.contains("head")
+        || lower.contains("耳")
+        || lower.contains("ear")
+        || lower.contains("尻尾")
+        || lower.contains("tail")
+        || lower.contains("胸")
+        || lower.contains("乳")
+        || lower.contains("bust")
+        || lower.contains("袖")
+        || lower.contains("arm")
+        || lower.contains("腕")
+        || lower.contains("手")
+}
+
+fn is_cloth_or_skirt_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("スカート")
+        || lower.contains("skirt")
+        || lower.contains("ドレス")
+        || lower.contains("dress")
+        || lower.contains("裙")
+        || lower.contains("服")
+        || lower.contains("衣")
+        || lower.contains("布")
+        || lower.contains("マント")
+        || lower.contains("cape")
+        || lower.contains("coat")
+        || lower.contains("cloak")
+        || lower.contains("フリル")
+        || lower.contains("裾")
+        || lower.contains("前垂")
+        || lower.contains("後ろ")
+        || lower.contains("腰")
+        || lower.contains("帯")
+        || lower.contains("リボン")
+        || lower.contains("ribbon")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skeleton::{BoneLink, BoneManager};
+
+    #[test]
+    fn hierarchical_bone_origin_tracks_updated_parent_transform() {
+        let mut bones = BoneManager::new();
+        let mut root = BoneLink::new("腰".to_string());
+        root.initial_position = Vec3::ZERO;
+
+        let mut skirt0 = BoneLink::new("スカート前_0".to_string());
+        skirt0.parent_index = 0;
+        skirt0.initial_position = Vec3::new(0.0, 0.0, 1.0);
+
+        let mut skirt1 = BoneLink::new("スカート前_1".to_string());
+        skirt1.parent_index = 1;
+        skirt1.initial_position = Vec3::new(0.0, -1.0, 1.0);
+
+        bones.add_link(root);
+        bones.add_link(skirt0);
+        bones.add_link(skirt1);
+        bones.build_hierarchy();
+
+        let lifted = Mat4::from_rotation_translation(
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let transforms = vec![
+            Mat4::IDENTITY,
+            lifted,
+            Mat4::from_translation(Vec3::new(0.0, -1.0, 1.0)),
+        ];
+
+        let origin = resolve_hierarchical_bone_origin(2, &transforms, &bones);
+        assert!(
+            (origin - Vec3::new(0.0, 0.0, 2.0)).length() < 1e-4,
+            "子段裙摆枢纽应随抬起的父骨骼前移，实际={:?}",
+            origin
+        );
+    }
+
+    #[test]
+    fn micro_delta_detects_tiny_shimmer_and_real_swing() {
+        let a = Mat4::IDENTITY;
+        let tiny = Mat4::from_rotation_translation(
+            Quat::from_rotation_x(0.002),
+            Vec3::new(0.001, 0.0, 0.0),
+        );
+        let swing = Mat4::from_rotation_x(0.15);
+        assert!(is_micro_delta(&a, &tiny));
+        assert!(!is_micro_delta(&a, &swing));
     }
 }

@@ -81,6 +81,12 @@ mod ffi {
         );
         pub fn bw_world_remove_constraint(world: *mut BW_World, c: *mut BW_Constraint);
         pub fn bw_world_set_kinematic_filter(world: *mut BW_World, enabled: bool);
+        pub fn bw_world_set_solver_params(
+            world: *mut BW_World,
+            num_iterations: c_int,
+            global_cfm: c_float,
+            erp: c_float,
+        );
         pub fn bw_world_refresh_rigid_body(world: *mut BW_World, rb: *mut BW_RigidBody);
 
         // 碰撞形状
@@ -254,6 +260,10 @@ impl BulletWorld {
 
     pub fn set_kinematic_filter(&self, enabled: bool) {
         unsafe { ffi::bw_world_set_kinematic_filter(self.ptr, enabled) }
+    }
+
+    pub fn set_solver_params(&self, num_iterations: i32, global_cfm: f32, erp: f32) {
+        unsafe { ffi::bw_world_set_solver_params(self.ptr, num_iterations, global_cfm, erp) }
     }
 
     /// 运动学刚体移动后刷新 broadphase AABB / 接触对并唤醒动态刚体
