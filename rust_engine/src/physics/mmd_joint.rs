@@ -145,24 +145,66 @@ impl MmdJointData {
         }
     }
 
-    /// 按当前真实物理步长与迭代次数反向归一化 Bullet 6DOF 弹簧阻尼，
-    /// 保持 `velFactor = fps * m_springDamping / numIterations` 恒定在 60 FPS 基准，
-    /// 彻底消除 30 / 60 / 120 FPS 下裙摆蓬松度与体型随帧率变大变垂的问题。
+    /// 按当前真实物理步长、迭代次数与用户自定义的蓬松度基准偏移归一化 Bullet 6DOF 弹簧阻尼，
+    /// 保持 `velFactor = fps * m_springDamping / numIterations` 锁定在 `(60 + baseline_offset)` 基准，
+    /// 既消除 30 / 60 / 120 FPS 随帧率漂移，又允许玩家微调偏垂（负）或更蓬松（正）。
     pub fn apply_step_damping(
         &self,
         soft_solver: bool,
         effective_fps: f32,
         solver_iterations: i32,
+        baseline_offset: f32,
     ) {
         let Some(ref c) = self.constraint else {
             return;
         };
-        let target_vel_factor = if soft_solver { 2.5_f32 } else { 6.0_f32 };
-        let safe_fps = effective_fps.clamp(15.0, 240.0);
-        let safe_iters = solver_iterations.max(1) as f32;
-        let normalized_damping = (target_vel_factor * safe_iters / safe_fps).clamp(0.15, 16.0);
+        let normalized_damping = compute_normalized_step_damping(
+            soft_solver,
+            effective_fps,
+            solver_iterations,
+            baseline_offset,
+        );
         for axis in 0..6 {
             c.set_damping(axis, normalized_damping);
         }
+    }
+}
+
+pub(crate) fn compute_normalized_step_damping(
+    soft_solver: bool,
+    effective_fps: f32,
+    solver_iterations: i32,
+    baseline_offset: f32,
+) -> f32 {
+    let base_vel_factor = if soft_solver { 2.5_f32 } else { 6.0_f32 };
+    let safe_offset = if baseline_offset.is_finite() {
+        baseline_offset.clamp(-45.0, 60.0)
+    } else {
+        0.0
+    };
+    let target_vel_factor = base_vel_factor * ((60.0_f32 + safe_offset) / 60.0_f32);
+    let safe_fps = effective_fps.clamp(15.0, 240.0);
+    let safe_iters = solver_iterations.max(1) as f32;
+    (target_vel_factor * safe_iters / safe_fps).clamp(0.02, 24.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_normalized_step_damping;
+
+    #[test]
+    fn baseline_offset_scales_spring_stiffness_consistently_across_fps() {
+        let d_droop = compute_normalized_step_damping(false, 60.0, 10, -30.0);
+        let d_default = compute_normalized_step_damping(false, 60.0, 10, 0.0);
+        let d_fluffy = compute_normalized_step_damping(false, 60.0, 10, 60.0);
+        assert!((d_droop - 0.5).abs() < 1e-5);
+        assert!((d_default - 1.0).abs() < 1e-5);
+        assert!((d_fluffy - 2.0).abs() < 1e-5);
+
+        // 即使自定义偏移到 -30（偏垂），30 FPS 与 120 FPS 的等效 velFactor 仍锁定在同一基准
+        let vf_30 = 30.0 * compute_normalized_step_damping(false, 30.0, 28, -30.0) / 28.0;
+        let vf_120 = 120.0 * compute_normalized_step_damping(false, 120.0, 10, -30.0) / 10.0;
+        assert!((vf_30 - 3.0).abs() < 1e-4);
+        assert!((vf_120 - 3.0).abs() < 1e-4);
     }
 }

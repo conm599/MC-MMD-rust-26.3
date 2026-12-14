@@ -109,6 +109,7 @@ pub struct MMDPhysics {
     last_soft_solver_enabled: bool,
     last_gravity_y: f32,
     last_effective_fps: f32,
+    last_spring_baseline_offset: f32,
     last_kinematic_filter: bool,
     last_global_collision_enabled: bool,
     last_cloth_leg_collision_enabled: bool,
@@ -177,6 +178,7 @@ impl MMDPhysics {
             last_soft_solver_enabled: config.soft_solver_enabled,
             last_gravity_y: safe_gravity,
             last_effective_fps: safe_fps,
+            last_spring_baseline_offset: config.spring_baseline_offset,
             last_kinematic_filter: config.kinematic_filter,
             last_global_collision_enabled: config.global_collision_enabled,
             last_cloth_leg_collision_enabled: config.cloth_leg_collision_enabled,
@@ -304,10 +306,16 @@ impl MMDPhysics {
         self.joints_enabled = config.joints_enabled;
         let iters = Self::apply_solver_mode(&self.world, config.soft_solver_enabled, self.fps);
         for joint in &self.joints {
-            joint.apply_step_damping(config.soft_solver_enabled, self.fps, iters);
+            joint.apply_step_damping(
+                config.soft_solver_enabled,
+                self.fps,
+                iters,
+                config.spring_baseline_offset,
+            );
         }
         self.last_effective_fps = self.fps;
         self.last_soft_solver_enabled = config.soft_solver_enabled;
+        self.last_spring_baseline_offset = config.spring_baseline_offset;
 
         // 先记录动态刚体元数据并预分配防抖/运动学缓存，稍后在 init_proxy_colliders 补全标签与代理碰撞体
         self.dynamic_body_meta.clear();
@@ -601,15 +609,23 @@ impl MMDPhysics {
 
         let fps_changed = (safe_fps - self.fps).abs() > 0.5;
         let solver_changed = config.soft_solver_enabled != self.last_soft_solver_enabled;
-        if solver_changed || fps_changed {
+        let baseline_changed =
+            (config.spring_baseline_offset - self.last_spring_baseline_offset).abs() > 0.1;
+        if solver_changed || fps_changed || baseline_changed {
             self.fps = safe_fps;
             self.last_effective_fps = safe_fps;
+            self.last_spring_baseline_offset = config.spring_baseline_offset;
             let iters = Self::apply_solver_mode(&self.world, config.soft_solver_enabled, safe_fps);
             for joint in &self.joints {
                 if solver_changed {
                     joint.apply_solver_mode(config.soft_solver_enabled);
                 }
-                joint.apply_step_damping(config.soft_solver_enabled, safe_fps, iters);
+                joint.apply_step_damping(
+                    config.soft_solver_enabled,
+                    safe_fps,
+                    iters,
+                    config.spring_baseline_offset,
+                );
             }
             if solver_changed {
                 self.last_soft_solver_enabled = config.soft_solver_enabled;
@@ -706,18 +722,30 @@ impl MMDPhysics {
         let effective_fps = (1.0 / sub_dt).clamp(15.0, 240.0);
 
         let solver_changed = config.soft_solver_enabled != self.last_soft_solver_enabled;
-        if solver_changed || (effective_fps - self.last_effective_fps).abs() > 0.5 {
+        let baseline_changed =
+            (config.spring_baseline_offset - self.last_spring_baseline_offset).abs() > 0.1;
+        if solver_changed || baseline_changed || (effective_fps - self.last_effective_fps).abs() > 0.5
+        {
             self.last_effective_fps = effective_fps;
+            self.last_spring_baseline_offset = config.spring_baseline_offset;
             let iters =
                 Self::apply_solver_mode(&self.world, config.soft_solver_enabled, effective_fps);
             for joint in &self.joints {
                 if solver_changed {
                     joint.apply_solver_mode(config.soft_solver_enabled);
                 }
-                joint.apply_step_damping(config.soft_solver_enabled, effective_fps, iters);
+                joint.apply_step_damping(
+                    config.soft_solver_enabled,
+                    effective_fps,
+                    iters,
+                    config.spring_baseline_offset,
+                );
             }
             if solver_changed {
                 self.last_soft_solver_enabled = config.soft_solver_enabled;
+            }
+            if baseline_changed || solver_changed {
+                self.idle_settled_seconds = 0.0;
             }
         }
 
