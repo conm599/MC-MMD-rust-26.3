@@ -397,7 +397,7 @@ public final class ModConfigScreen {
                 Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance_distance"),
                 Math.round(data.physicsArmAvoidanceDistance * 100.0F),
                 -35, 80)
-            .setDefaultValue(12)
+            .setDefaultValue(60)
             .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance_distance.tooltip"))
             .setTextGetter(value -> Component.literal(String.format(Locale.ROOT, "%.2f", value.intValue() / 100.0F)))
             .setSaveConsumer(value -> data.physicsArmAvoidanceDistance = value.intValue() / 100.0F)

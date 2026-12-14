@@ -26,7 +26,7 @@ public interface IPhysicsConfig {
 
     default boolean isPhysicsArmAvoidanceEnabled() { return false; }
 
-    default float getPhysicsArmAvoidanceDistance() { return 0.12f; }
+    default float getPhysicsArmAvoidanceDistance() { return 0.6f; }
 
     default boolean isPhysicsClothLegCollisionEnabled() { return false; }
 
