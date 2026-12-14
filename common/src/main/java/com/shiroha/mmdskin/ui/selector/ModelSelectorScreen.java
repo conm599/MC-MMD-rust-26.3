@@ -65,8 +65,7 @@ public class ModelSelectorScreen extends Screen {
 
     public ModelSelectorScreen() {
         super(Component.translatable("gui.mmdskin.model_selector"));
-        // 分发核心不认识 UI 类，责任条款提示页由 UI 层注入回调
-        DistributionNoticeScreen.installNoticeOpener();
+        // 模型分发功能因技术原因暂从 UI 隐藏，保留核心模块以待后续重构移除
         reloadModelCards();
     }
 
@@ -125,7 +124,6 @@ public class ModelSelectorScreen extends Screen {
                 return true;
             }
             if (DISTRIBUTION_CARD_KEY.equals(cardName)) {
-                pendingDistribution = true;
                 return true;
             }
             selectModel(cardName);
@@ -330,7 +328,6 @@ public class ModelSelectorScreen extends Screen {
         }
         distributionCount = count;
 
-        // 先把旧哨兵摘掉
         int distributionIndex = sentinelIndex(DISTRIBUTION_CARD_KEY);
         if (distributionIndex >= 0) {
             modelCards.remove(distributionIndex);
@@ -340,17 +337,9 @@ public class ModelSelectorScreen extends Screen {
             modelCards.remove(forcedIndex);
         }
 
-        // "本地指定玩家模型"永远在最上面
+        // "本地指定玩家模型"永远在最上面（模型分发入口已暂行隐藏）
         modelCards.add(0, new ModelSelectionApplicationService.ModelCard(OVERRIDE_CARD_KEY, false));
-        if (count > 0) {
-            // 哨兵卡片只有在"没有同名真实模型"时才插进去，免得跟真模型撞脸
-            for (ModelSelectionApplicationService.ModelCard card : modelCards) {
-                if (DISTRIBUTION_CARD_KEY.equals(card.displayName())) {
-                    return;
-                }
-            }
-            modelCards.add(1, new ModelSelectionApplicationService.ModelCard(DISTRIBUTION_CARD_KEY, false));
-        }
+        distributionCount = 0;
     }
 
     private void refreshModels() {
@@ -382,9 +371,6 @@ public class ModelSelectorScreen extends Screen {
         }
         if (pendingDistribution && minecraft.gui.screen() == this) {
             pendingDistribution = false;
-            minecraft.gui.setScreen(new DistributionNoticeScreen(this,
-                    ModelDistributionClient.availableModels(),
-                    ModelDistributionClient.serverRateLimitKbPerSec()));
             return;
         }
         if (pendingSettingsModel != null && minecraft.gui.screen() == this) {

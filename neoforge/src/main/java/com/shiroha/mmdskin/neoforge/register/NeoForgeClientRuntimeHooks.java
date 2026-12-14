@@ -61,8 +61,6 @@ final class NeoForgeClientRuntimeHooks {
                 minecraft,
                 () -> minecraft.getConnection() != null && minecraft.getConnection().hasChannel(MmdSkinPayload.TYPE),
                 payload -> MmdSkinNetworkPack.sendToServer(NetworkOpCode.VIEWPOINT_SYNC, minecraft.player.getUUID(), payload));
-        // 模型分发的自动下载扫描（只下半径内玩家正在用的、服务器授权过的模型）
-        ModelDistributionClient.tickAutoDownload(minecraft);
         RapidDeathTestController.getInstance().tick(minecraft, () -> {
             if (minecraft.getConnection() != null && minecraft.getConnection().hasChannel(MmdSkinPayload.TYPE)) {
                 MmdSkinNetworkPack.sendToServer(NetworkOpCode.DEBUG_SELF_KILL, minecraft.player.getUUID(), 1);
