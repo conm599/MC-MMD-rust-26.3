@@ -696,8 +696,8 @@ public final class ModConfigScreen {
         data.debugRapidDeathCount = 0;
         cleanupInvalidMobReplacements(data);
         MmdSkinConfig.save();
-        MmdClientRenderRuntime.current().models().tick();
         applyPhysicsConfig(data);
+        MmdClientRenderRuntime.currentIfInstalled().ifPresent(MmdClientRenderRuntime::reloadAllModels);
         if (rapidDeathCount > 0) {
             RapidDeathTestController.getInstance().start(rapidDeathCount);
         }
