@@ -146,14 +146,14 @@ final class StageAssignPanel {
         }
         float step = (float) ((LIST_ROW_HEIGHT + ROW_GAP) * 2.5);
         if (mouseY >= listTop && mouseY <= listBottom) {
-            memberScroll = Mth.clamp(memberScroll - (float) delta * step, 0.0f, maxMemberScroll());
+            memberScroll = Math.clamp(memberScroll - (float) delta * step, 0.0f, maxMemberScroll());
             return true;
         }
         if (facade.isSessionMember()
                 && facade.isLocalCustomMotionEnabled()
                 && mouseY >= guestMotionTop
                 && mouseY <= guestMotionBottom) {
-            motionScroll = Mth.clamp(motionScroll - (float) delta * step, 0.0f, maxMotionScroll());
+            motionScroll = Math.clamp(motionScroll - (float) delta * step, 0.0f, maxMotionScroll());
             return true;
         }
         return false;
@@ -343,8 +343,8 @@ final class StageAssignPanel {
     }
 
     private void clampScrolls() {
-        memberScroll = Mth.clamp(memberScroll, 0.0f, maxMemberScroll());
-        motionScroll = Mth.clamp(motionScroll, 0.0f, maxMotionScroll());
+        memberScroll = Math.clamp(memberScroll, 0.0f, maxMemberScroll());
+        motionScroll = Math.clamp(motionScroll, 0.0f, maxMotionScroll());
     }
 
     private boolean contains(double mouseX, double mouseY) {

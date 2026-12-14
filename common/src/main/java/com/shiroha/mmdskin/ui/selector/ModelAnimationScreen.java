@@ -188,22 +188,22 @@ public class ModelAnimationScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractBackground(GuiGraphicsExtractor guiGraphics) {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor guiGraphics) {
         TranslucentTrayChrome.drawOverlay(guiGraphics, this.width, this.height);
         TranslucentTrayChrome.drawPanel(guiGraphics, panelX, panelY, PANEL_WIDTH, panelH);
 
         renderHeader(guiGraphics);
         guiGraphics.enableScissor(panelX, listTop, panelX + PANEL_WIDTH, listBottom);
-        renderSlotList(guiGraphics, mouseX, mouseY);
+        renderSlotList(guiGraphics, guiGraphics.mouseX(), guiGraphics.mouseY());
         guiGraphics.disableScissor();
         renderScrollbar(guiGraphics);
         renderFooterStats(guiGraphics);
 
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
+        super.extractRenderState(guiGraphics);
     }
 
     private void renderHeader(GuiGraphicsExtractor guiGraphics) {

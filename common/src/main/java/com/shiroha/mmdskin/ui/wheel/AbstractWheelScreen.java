@@ -92,7 +92,7 @@ public abstract class AbstractWheelScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractBackground(GuiGraphicsExtractor guiGraphics) {
     }
 
     protected abstract int getSlotCount();
@@ -134,7 +134,7 @@ public abstract class AbstractWheelScreen extends Screen {
     protected void renderWheelBase(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick, List<WheelEntry> entries) {
         updateSelectedSlot(mouseX, mouseY);
         updateAnimations(entries.size());
-        renderBackdrop(guiGraphics, mouseX, mouseY, partialTick);
+        renderBackdrop(guiGraphics);
         if (!entries.isEmpty()) {
             renderSegmentWheel(guiGraphics, entries);
         }
@@ -249,9 +249,9 @@ public abstract class AbstractWheelScreen extends Screen {
         guiGraphics.fill(x + width - 1, y, x + width, y + height, color);
     }
 
-    private void renderBackdrop(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    private void renderBackdrop(GuiGraphicsExtractor guiGraphics) {
         if (this.minecraft == null || this.minecraft.level == null) {
-            super.extractBackground(guiGraphics, mouseX, mouseY, partialTick);
+            super.extractBackground(guiGraphics);
         }
         guiGraphics.fill(0, 0, this.width, this.height, BACKDROP_DIM);
     }
@@ -291,7 +291,7 @@ public abstract class AbstractWheelScreen extends Screen {
             int textX = Math.round(centerX + cos * textRadius);
             int textY = Math.round(centerY + sin * textRadius);
             float halfSweepRadians = (float) Math.toRadians(sweep * 0.5f);
-            int maxTextWidth = Math.round(Mth.clamp(2.0f * textRadius * (float) Math.sin(halfSweepRadians) * 0.90f, 86.0f, 210.0f));
+            int maxTextWidth = Math.round(Math.clamp(2.0f * textRadius * (float) Math.sin(halfSweepRadians) * 0.90f, 86.0f, 210.0f));
 
             if (entry.secondaryText() == null || entry.secondaryText().isEmpty()) {
                 renderSingleEntry(guiGraphics, layouts[i], textX, textY, pop);
@@ -339,7 +339,7 @@ public abstract class AbstractWheelScreen extends Screen {
             // 先按扇区宽度做一次常规截断（和原来的行为一致），下面再处理相邻标签互相挤压
             float sweep = Math.max(8.0f, segmentAngle - SEGMENT_GAP_DEGREES);
             float halfSweepRadians = (float) Math.toRadians(sweep * 0.5f);
-            int maxTextWidth = Math.round(Mth.clamp(2.0f * radius * (float) Math.sin(halfSweepRadians) * 0.90f, 86.0f, 210.0f));
+            int maxTextWidth = Math.round(Math.clamp(2.0f * radius * (float) Math.sin(halfSweepRadians) * 0.90f, 86.0f, 210.0f));
             text = fitText(text, Math.max(62, maxTextWidth));
 
             // 双行布局（图标 + 文字）以文字那行为准
@@ -436,19 +436,19 @@ public abstract class AbstractWheelScreen extends Screen {
         float openTarget = 1.03f;
         openVelocity += (openTarget - openProgress) * 0.24f;
         openVelocity *= 0.74f;
-        openProgress = Mth.clamp(openProgress + openVelocity, 0.0f, 1.22f);
+        openProgress = Math.clamp(openProgress + openVelocity, 0.0f, 1.22f);
 
         for (int i = 0; i < count; i++) {
             float target = i == selectedSlot ? 1.08f : -0.05f;
             slotVelocity[i] += (target - slotPop[i]) * 0.40f;
             slotVelocity[i] *= 0.80f;
-            slotPop[i] = Mth.clamp(slotPop[i] + slotVelocity[i], -0.22f, 1.42f);
+            slotPop[i] = Math.clamp(slotPop[i] + slotVelocity[i], -0.22f, 1.42f);
         }
 
         float centerTarget = selectedSlot >= 0 ? 1.06f : -0.04f;
         centerVelocity += (centerTarget - centerPop) * 0.34f;
         centerVelocity *= 0.78f;
-        centerPop = Mth.clamp(centerPop + centerVelocity, -0.20f, 1.30f);
+        centerPop = Math.clamp(centerPop + centerVelocity, -0.20f, 1.30f);
     }
 
     private void ensureAnimationCapacity(int count) {
@@ -464,7 +464,7 @@ public abstract class AbstractWheelScreen extends Screen {
     }
 
     protected int blendColors(int from, int to, float progress) {
-        float clamped = Mth.clamp(progress, 0.0f, 1.0f);
+        float clamped = Math.clamp(progress, 0.0f, 1.0f);
         int alpha = Mth.floor(Mth.lerp(clamped, alpha(from), alpha(to)));
         int red = Mth.floor(Mth.lerp(clamped, red(from), red(to)));
         int green = Mth.floor(Mth.lerp(clamped, green(from), green(to)));
@@ -473,7 +473,7 @@ public abstract class AbstractWheelScreen extends Screen {
     }
 
     protected int withAlpha(int color, int alpha) {
-        return Mth.clamp(alpha, 0, 255) << 24 | (color & 0x00FFFFFF);
+        return Math.clamp(alpha, 0, 255) << 24 | (color & 0x00FFFFFF);
     }
 
     private void fillRoundedRect(GuiGraphicsExtractor guiGraphics, int x, int y, int width, int height, int radius, int color) {

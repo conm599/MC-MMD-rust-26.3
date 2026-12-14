@@ -5,7 +5,7 @@ on:
     tags:
       - 'v*'
   pull_request:
-    branches: [main, port/26.3]
+    branches: [main, port/26.4]
   workflow_dispatch:
 
 env:

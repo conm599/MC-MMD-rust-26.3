@@ -54,13 +54,13 @@ public class MorphWheelConfigScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractBackground(GuiGraphicsExtractor guiGraphics) {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor guiGraphics) {
         updateLayout();
-        updateHoverState(mouseX, mouseY);
+        updateHoverState(guiGraphics.mouseX(), guiGraphics.mouseY());
         updateScrollAnimation();
         renderScreen(guiGraphics);
     }
@@ -166,8 +166,8 @@ public class MorphWheelConfigScreen extends Screen {
         int minPanelWidth = Math.min(WINDOW_MIN_WIDTH, maxPanelWidth);
         int minPanelHeight = Math.min(WINDOW_MIN_HEIGHT, maxPanelHeight);
 
-        int panelWidth = Mth.clamp(Math.round(this.width * WINDOW_WIDTH_RATIO), minPanelWidth, maxPanelWidth);
-        int panelHeight = Mth.clamp(Math.round(this.height * WINDOW_HEIGHT_RATIO), minPanelHeight, maxPanelHeight);
+        int panelWidth = Math.clamp(Math.round(this.width * WINDOW_WIDTH_RATIO), minPanelWidth, maxPanelWidth);
+        int panelHeight = Math.clamp(Math.round(this.height * WINDOW_HEIGHT_RATIO), minPanelHeight, maxPanelHeight);
         int panelX = (this.width - panelWidth) / 2;
         int panelY = (this.height - panelHeight) / 2;
 
@@ -385,7 +385,7 @@ public class MorphWheelConfigScreen extends Screen {
     }
 
     private float clampScroll(float scroll, float maxScroll) {
-        return Mth.clamp(scroll, 0.0f, maxScroll);
+        return Math.clamp(scroll, 0.0f, maxScroll);
     }
 
     private static String buildMorphTitle(MorphWheelConfig.MorphEntry entry) {

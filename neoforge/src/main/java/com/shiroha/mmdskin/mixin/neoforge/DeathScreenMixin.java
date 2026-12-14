@@ -61,8 +61,7 @@ public abstract class DeathScreenMixin {
      * {@code extractBackground} 与 {@code extractRenderState}），只覆盖后者不够。
      */
     @Inject(method = "extractBackground", at = @At("HEAD"), cancellable = true)
-    private void mmd$onExtractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY,
-                                         float partialTick, CallbackInfo ci) {
+    private void mmd$onExtractBackground(GuiGraphicsExtractor graphics, CallbackInfo ci) {
         if (mmd$hijackActive()) {
             ci.cancel();
         }
@@ -72,8 +71,7 @@ public abstract class DeathScreenMixin {
      * 跳过原版标题 / 死因 / 分数 / 按钮，改画右下角两个操作按钮。
      */
     @Inject(method = "extractRenderState", at = @At("HEAD"), cancellable = true)
-    private void mmd$onExtractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY,
-                                          float partialTick, CallbackInfo ci) {
+    private void mmd$onExtractRenderState(GuiGraphicsExtractor graphics, CallbackInfo ci) {
         if (!mmd$hijackActive()) {
             return;
         }
@@ -81,7 +79,7 @@ public abstract class DeathScreenMixin {
 
         DeathScreen self = mmd$self();
         DeathScreenButtons.Rect[] rects = DeathScreenButtons.layout(self.width, self.height);
-        int hovered = DeathScreenButtons.indexAt(mouseX, mouseY, self.width, self.height);
+        int hovered = DeathScreenButtons.indexAt(graphics.mouseX(), graphics.mouseY(), self.width, self.height);
         Component freeLookLabel = Component.translatable("gui.mmdskin.death_screen_free_look");
         Component reviveLabel = Component.translatable("gui.mmdskin.death_screen_revive");
         for (int index = 0; index < rects.length; index++) {

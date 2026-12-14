@@ -109,8 +109,8 @@ public class ModelSettingsScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
-        super.extractBackground(guiGraphics, mouseX, mouseY, partialTick);
+    public void extractRenderState(GuiGraphicsExtractor guiGraphics) {
+        super.extractBackground(guiGraphics);
 
         guiGraphics.fill(panelX, panelY, panelX + PANEL_WIDTH, panelY + panelH, COLOR_PANEL_BG);
         guiGraphics.fill(panelX, panelY, panelX + 1, panelY + panelH, COLOR_PANEL_BORDER);
@@ -118,7 +118,7 @@ public class ModelSettingsScreen extends Screen {
         renderHeader(guiGraphics);
 
         guiGraphics.enableScissor(panelX, listTop, panelX + PANEL_WIDTH, listBottom);
-        renderSettings(guiGraphics, mouseX, mouseY);
+        renderSettings(guiGraphics, guiGraphics.mouseX(), guiGraphics.mouseY());
         guiGraphics.disableScissor();
 
         if (maxScroll > 0) {
@@ -126,11 +126,11 @@ public class ModelSettingsScreen extends Screen {
             TranslucentTrayChrome.drawScrollbar(guiGraphics, panelX + PANEL_WIDTH - 4, listTop, listBottom, scrollOffset, maxScroll);
         }
 
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
+        super.extractRenderState(guiGraphics);
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractBackground(GuiGraphicsExtractor guiGraphics) {
     }
 
     private void renderHeader(GuiGraphicsExtractor guiGraphics) {

@@ -9,20 +9,72 @@ import com.shiroha.mmdskin.client.frame.MmdModelMotion;
 import com.shiroha.mmdskin.client.frame.MmdRenderSnapshot;
 import com.shiroha.mmdskin.client.frame.ModelTransform;
 import com.shiroha.mmdskin.client.model.ModelKey;
+import java.io.File;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 public final class LegacyEntityMmdRenderer<T extends Entity>
         extends EntityRenderer<T, LegacyEntityMmdRenderer.State> {
+    private static final Logger LOGGER = LogManager.getLogger();
+    private static final Map<EntityType<?>, String> LEGACY_OVERRIDES = new ConcurrentHashMap<>();
+
     private final String modelName;
 
     public LegacyEntityMmdRenderer(EntityRendererProvider.Context context, String modelName) {
         super(context);
         this.modelName = modelName;
+    }
+
+    public static void scanLegacyOverrides(File gameDirectory) {
+        LEGACY_OVERRIDES.clear();
+        if (gameDirectory == null) {
+            return;
+        }
+        File[] modelDirs = new File(gameDirectory, "3d-skin").listFiles();
+        if (modelDirs == null) {
+            return;
+        }
+        for (File modelDir : modelDirs) {
+            String name = modelDir.getName();
+            if (name.startsWith("EntityPlayer")
+                    || name.equals("DefaultAnim")
+                    || name.equals("CustomAnim")
+                    || name.equals("StageAnim")
+                    || name.equals("Shader")) {
+                continue;
+            }
+            String entityTypeId = name.replace('.', ':');
+            Identifier id = Identifier.tryParse(entityTypeId);
+            if (id != null && BuiltInRegistries.ENTITY_TYPE.containsKey(id)) {
+                LEGACY_OVERRIDES.put(BuiltInRegistries.ENTITY_TYPE.getValue(id), name);
+            } else {
+                LOGGER.warn("{} 实体不存在，跳过渲染注册", entityTypeId);
+            }
+        }
+    }
+
+    public static Map<EntityType<?>, EntityRenderer<?, ?>> mergeOverrides(
+            EntityRendererProvider.Context context,
+            Map<EntityType<?>, EntityRenderer<?, ?>> base) {
+        if (LEGACY_OVERRIDES.isEmpty()) {
+            return base;
+        }
+        Map<EntityType<?>, EntityRenderer<?, ?>> merged = new HashMap<>(base);
+        LEGACY_OVERRIDES.forEach((entityType, modelName) ->
+                merged.put(entityType, new LegacyEntityMmdRenderer<>(context, modelName)));
+        return Map.copyOf(merged);
     }
 
     @Override

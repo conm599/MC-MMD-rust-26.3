@@ -19,7 +19,7 @@ import net.neoforged.neoforge.registries.NeoForgeRegistries;
  */
 public class MmdSkinAttachments {
     public static final DeferredRegister<AttachmentType<?>> ATTACHMENT_TYPES =
-            DeferredRegister.create(NeoForgeRegistries.ATTACHMENT_TYPES, "mmdskin");
+            DeferredRegister.create(NeoForgeRegistries.Keys.ATTACHMENT_TYPES, "mmdskin");
 
     /** 存储玩家实体的 MMD 模型名称（用于服务端持久化和同步） */
     public static final Supplier<AttachmentType<String>> PLAYER_MMD_MODEL = ATTACHMENT_TYPES.register(

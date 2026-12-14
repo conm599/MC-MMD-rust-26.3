@@ -68,7 +68,9 @@ public class StageInvitePopup extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX();
+        int mouseY = g.mouseY();
 
         if (!lobbyViewModel.hasPendingInvite()) {
             this.onClose();
@@ -107,7 +109,7 @@ public class StageInvitePopup extends Screen {
             Component.translatable("gui.mmdskin.stage.decline"),
             declineX + BTN_W / 2, btnY + 4, 0xFFFFFFFF);
 
-        super.extractRenderState(g, mouseX, mouseY, partialTick);
+        super.extractRenderState(g);
     }
 
     @Override

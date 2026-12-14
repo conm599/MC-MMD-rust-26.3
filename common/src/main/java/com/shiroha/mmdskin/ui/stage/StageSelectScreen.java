@@ -133,7 +133,9 @@ public class StageSelectScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
+        int mouseX = graphics.mouseX();
+        int mouseY = graphics.mouseY();
         updateLayout();
         syncAssignPanel();
         updateHoverState(mouseX, mouseY);
@@ -151,7 +153,7 @@ public class StageSelectScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractBackground(GuiGraphicsExtractor guiGraphics) {
     }
 
     @Override
@@ -255,11 +257,11 @@ public class StageSelectScreen extends Screen {
         }
         float step = (float) ((LIST_ROW_HEIGHT + ROW_GAP) * 2.5);
         if (mouseY >= packListTop && mouseY <= packListBottom) {
-            packScroll = Mth.clamp(packScroll - (float) scrollY * step, 0.0f, maxPackScroll());
+            packScroll = Math.clamp(packScroll - (float) scrollY * step, 0.0f, maxPackScroll());
             return true;
         }
         if (mouseY >= motionListTop && mouseY <= motionListBottom) {
-            motionScroll = Mth.clamp(motionScroll - (float) scrollY * step, 0.0f, maxMotionScroll());
+            motionScroll = Math.clamp(motionScroll - (float) scrollY * step, 0.0f, maxMotionScroll());
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
@@ -325,8 +327,8 @@ public class StageSelectScreen extends Screen {
         if (assignPanel != null) {
             assignPanel.layout(this.width, this.height, facade.isSessionMember());
         }
-        packScroll = Mth.clamp(packScroll, 0.0f, maxPackScroll());
-        motionScroll = Mth.clamp(motionScroll, 0.0f, maxMotionScroll());
+        packScroll = Math.clamp(packScroll, 0.0f, maxPackScroll());
+        motionScroll = Math.clamp(motionScroll, 0.0f, maxMotionScroll());
     }
 
     private void syncAssignPanel() {
@@ -553,12 +555,12 @@ public class StageSelectScreen extends Screen {
 
     private void updateCameraHeight(double mouseX) {
         float t = (float) ((mouseX - cameraSliderX) / Math.max(1.0f, cameraSliderWidth));
-        state.setCameraHeightOffset(Mth.clamp(-2.0f + 4.0f * Mth.clamp(t, 0.0f, 1.0f), -2.0f, 2.0f));
+        state.setCameraHeightOffset(Math.clamp(-2.0f + 4.0f * Math.clamp(t, 0.0f, 1.0f), -2.0f, 2.0f));
     }
 
     private void updateAudioVolume(double mouseX) {
         float t = (float) ((mouseX - audioSliderX) / Math.max(1.0f, audioSliderWidth));
-        state.setAudioVolume(Mth.clamp(t, 0.0f, 1.0f));
+        state.setAudioVolume(Math.clamp(t, 0.0f, 1.0f));
     }
 
     private void startStage() {

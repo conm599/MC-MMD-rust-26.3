@@ -52,7 +52,10 @@ public class ActionWheelScreen extends AbstractWheelScreen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor guiGraphics) {
+        int mouseX = guiGraphics.mouseX();
+        int mouseY = guiGraphics.mouseY();
+        float partialTick = guiGraphics.partialTicks();
         if (actionSlots.isEmpty()) {
             renderWheelBase(guiGraphics, mouseX, mouseY, partialTick, List.of());
             renderEmptyState(guiGraphics, Component.translatable("gui.mmdskin.action_wheel.no_actions"));
@@ -65,7 +68,7 @@ public class ActionWheelScreen extends AbstractWheelScreen {
             renderCenterBubble(guiGraphics, centerText, style.lineColor());
         }
 
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
+        super.extractRenderState(guiGraphics);
     }
 
     private List<WheelEntry> buildEntries() {

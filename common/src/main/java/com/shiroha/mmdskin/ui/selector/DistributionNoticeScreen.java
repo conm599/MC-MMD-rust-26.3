@@ -99,14 +99,14 @@ public class DistributionNoticeScreen extends Screen {
      * 所以把默认的暗化背景关掉，蒙版由 {@link TranslucentTrayChrome#drawOverlay} 自己画。
      */
     @Override
-    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    public void extractBackground(GuiGraphicsExtractor graphics) {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
         try {
             updateLayout();
-            updateHoverState(mouseX, mouseY);
+            updateHoverState(graphics.mouseX(), graphics.mouseY());
             updateScrollAnimation();
             renderContent(graphics);
         } catch (Throwable throwable) {
@@ -141,7 +141,7 @@ public class DistributionNoticeScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        targetScroll = Mth.clamp(targetScroll - (float) scrollY * 12.0f, 0.0f, maxScroll());
+        targetScroll = Math.clamp(targetScroll - (float) scrollY * 12.0f, 0.0f, maxScroll());
         return true;
     }
 
@@ -179,7 +179,7 @@ public class DistributionNoticeScreen extends Screen {
     }
 
     private void updateScrollAnimation() {
-        targetScroll = Mth.clamp(targetScroll, 0.0f, maxScroll());
+        targetScroll = Math.clamp(targetScroll, 0.0f, maxScroll());
         animatedScroll = animatedScroll + (targetScroll - animatedScroll) * 0.24f;
         if (Math.abs(targetScroll - animatedScroll) < 0.25f) {
             animatedScroll = targetScroll;

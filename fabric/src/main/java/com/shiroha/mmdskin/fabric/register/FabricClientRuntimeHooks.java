@@ -69,8 +69,7 @@ final class FabricClientRuntimeHooks {
         // 26.3 的 HUD 拆成两阶段：注册期登记元素，渲染期元素自己抽取绘制状态。
         // addLast 落在原版字幕层（最后一个根层）末尾，等价于 1.21.5 的 HudRenderCallback：
         // 都在原版 HUD 全部画完之后绘制。
-        HudElementRegistry.addLast(PERFORMANCE_HUD_ID,
-                (graphics, deltaTracker) -> PerformanceHud.render(graphics));
+        HudElementRegistry.addLast(PERFORMANCE_HUD_ID, PerformanceHud::render);
         registerWorldRendering();
         registerPipelineReload();
     }
@@ -105,7 +104,10 @@ final class FabricClientRuntimeHooks {
                     player != null && YsmCompat.isYsmActive(player),
                     context.poseStack(), context.submitNodeCollector());
         });
-        LevelRenderEvents.END_MAIN.register(context -> {
+        // 26.4 的 LevelRenderEvents.END_MAIN 改在主 RenderPass.close() 之前触发（Pass 仍处于打开状态），
+        // 在 RenderPearl (FrontendCommandEncoder) 下此时不允许 writeToTexture / writeToBuffer / createRenderPass。
+        // 改为在主 RenderPass 关闭后的 AFTER_RENDER_PASS 冲刷 MMD 世界队列，既保证深度与视图矩阵仍完整有效，又不再冲突。
+        LevelRenderEvents.AFTER_RENDER_PASS.register(context -> {
             if (IrisCompatibility.isShadowPass()) {
                 MmdClientRenderRuntime.current().frameQueue().clear();
                 return;

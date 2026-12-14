@@ -1,4 +1,4 @@
-// NeoForge 平台模块（Minecraft 26.3 移植版）
+// NeoForge 平台模块（Minecraft 26.4 移植版）
 //
 // 26.x 迁移要点（相对 1.21.5 形态的 neoforge/build.gradle）：
 //   * 放弃 Architectury：architectury-neoforge 最高只有 21.0.5（对应 MC 1.21.x），
@@ -23,7 +23,7 @@ neoForge {
 	// 但省掉数十分钟的反编译时间与数 GB 的内存占用。本机没有 26.3 的 NeoForge 实例，
 	// 只需要编译期可用的 jar。
 	enable {
-		version = "26.3.0.97"
+		version = "26.4.0.31-beta"
 		disableRecompilation = true
 	}
 
@@ -57,7 +57,7 @@ dependencies {
 	implementation "me.shedaniel.cloth:cloth-config-neoforge:${project.cloth_config_version}"
 	jarJar(implementation("me.shedaniel.cloth:cloth-config-neoforge:${project.cloth_config_version}")) {
 		version {
-			strictly '[26.3,26.4)'
+			strictly '[26.4,26.5)'
 			prefer "${project.cloth_config_version}"
 		}
 	}
@@ -93,13 +93,13 @@ tasks.named('processResources', ProcessResources).configure {
 	duplicatesStrategy = DuplicatesStrategy.INCLUDE
 
 	def replaceProperties = [
-		minecraft_version: '26.3',
-		minecraft_version_range: '[26.3,26.4)',
-		neoforge_version: '26.3.0.97',
-		neoforge_version_range: '[26.3.0,)',
-		// NeoForge 26.3 的 FML loader 版本是 12.0.12（loaderVersion 比对的是
-		// net.neoforged.fml.FMLVersion.getVersion()），所以下界写 12。
-		loader_version_range: '[12,)',
+		minecraft_version: '26.4',
+		minecraft_version_range: '[26.4,26.5)',
+		neoforge_version: '26.4.0.31-beta',
+		neoforge_version_range: '[26.4.0,)',
+		// NeoForge 26.4 的 FML loader 版本是 13.0.0（loaderVersion 比对的是
+		// net.neoforged.fml.FMLVersion.getVersion()），所以下界写 13。
+		loader_version_range: '[13,)',
 		mod_id: 'mmdskin',
 		mod_name: '3D Skin Layers',
 		mod_version: project.version,

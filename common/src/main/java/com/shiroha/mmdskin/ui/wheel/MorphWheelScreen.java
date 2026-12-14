@@ -73,7 +73,10 @@ public class MorphWheelScreen extends AbstractWheelScreen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor guiGraphics) {
+        int mouseX = guiGraphics.mouseX();
+        int mouseY = guiGraphics.mouseY();
+        float partialTick = guiGraphics.partialTicks();
         if (!morphSlots.isEmpty()) {
             renderWheelBase(guiGraphics, mouseX, mouseY, partialTick, buildEntries());
         } else {
@@ -87,7 +90,7 @@ public class MorphWheelScreen extends AbstractWheelScreen {
         }
         renderCenterBubble(guiGraphics, centerText, style.lineColor());
 
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
+        super.extractRenderState(guiGraphics);
     }
 
     private List<WheelEntry> buildEntries() {

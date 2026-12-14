@@ -1,4 +1,4 @@
-// MC-MMD-rust —— Minecraft 26.3 移植版（Fabric 单模块）
+// MC-MMD-rust —— Minecraft 26.4 移植版（Fabric + NeoForge 单模块）
 //
 // 相对 1.20.1 的关键变化（官方 Fabric 26.1 移植指南 + 实测）：
 //   * Loom 插件 id：fabric-loom  -> net.fabricmc.fabric-loom
@@ -9,9 +9,9 @@
 //   * remapJar -> jar
 
 plugins {
-	id 'net.fabricmc.fabric-loom' version '1.19.3' apply false
+	id 'net.fabricmc.fabric-loom' version '1.20.2' apply false
 	// NeoForge 端：Architectury 没有 26.x 版本，改用官方 ModDevGradle。
-	id 'net.neoforged.moddev' version '2.0.148' apply false
+	id 'net.neoforged.moddev' version '2.0.150' apply false
 }
 
 def isWindows = System.getProperty('os.name').toLowerCase().contains('windows')
@@ -24,7 +24,7 @@ allprojects {
 	apply plugin: 'java'
 
 	group = maven_group
-	version = '1.0.14-26.3'
+	version = '1.0.14-26.4'
 
 	repositories {
 		maven { url = 'https://maven.fabricmc.net/' }

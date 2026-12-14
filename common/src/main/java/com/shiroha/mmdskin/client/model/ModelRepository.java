@@ -228,6 +228,7 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
             ModelSource source = sourceFinder.apply(key.modelName());
             if (source == null) {
                 entry.retryAfterMillis = now + retryDelayMillis;
+                LOGGER.warn("未找到模型源文件: modelName={}, key={}", key.modelName(), key);
                 return;
             }
             entry.pending = CompletableFuture.supplyAsync(() -> load(key, source), loadExecutor);
@@ -237,8 +238,11 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
     private LoadedModel load(ModelKey key, ModelSource source) {
         long handle = loader.loadModel(source.file(), source.directory(), source.format(), ANIMATION_LAYERS);
         if (handle == 0L) {
+            LOGGER.warn("原生引擎加载模型失败 (handle=0): modelName={}, file={}, format={}",
+                    key.modelName(), source.file(), source.format());
             return null;
         }
+        LOGGER.debug("原生引擎加载模型成功: modelName={}, handle={}", key.modelName(), handle);
         return new LoadedModel(key, source, handle, loadBounds(key.modelName(), handle));
     }
 

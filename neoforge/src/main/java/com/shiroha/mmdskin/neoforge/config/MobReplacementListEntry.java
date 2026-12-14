@@ -122,7 +122,7 @@ final class MobReplacementListEntry extends AbstractConfigListEntry<String> {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor guiGraphics, int index, int y, int x, int entryWidth, int entryHeight,
-                                  int mouseX, int mouseY, boolean isHovered, float delta) {
+                                  boolean isHovered) {
         int resetX = x + entryWidth - RESET_BUTTON_WIDTH;
         int chooseX = resetX - BUTTON_GAP - CHOOSE_BUTTON_WIDTH;
         int buttonY = y + 2;
@@ -142,8 +142,8 @@ final class MobReplacementListEntry extends AbstractConfigListEntry<String> {
         int summaryWidth = minecraft.font.width(summary);
         guiGraphics.text(minecraft.font, summary, chooseX - 8 - summaryWidth, y + 6, COLOR_VALUE, false);
 
-        chooseButton.extractRenderState(guiGraphics, mouseX, mouseY, delta);
-        resetButton.extractRenderState(guiGraphics, mouseX, mouseY, delta);
+        chooseButton.extractRenderState(guiGraphics);
+        resetButton.extractRenderState(guiGraphics);
     }
 
     private static String trimToWidth(String value, int maxWidth) {

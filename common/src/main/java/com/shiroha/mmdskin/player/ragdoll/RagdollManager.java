@@ -1069,12 +1069,12 @@ public final class RagdollManager {
         double sensitivity = Minecraft.getInstance().options.sensitivity().get();
         double degreesPerPx = 0.4 * (0.5 + sensitivity);
         deathCamYaw -= (float) (dx * degreesPerPx);
-        deathCamPitch = (float) Mth.clamp(deathCamPitch - dy * degreesPerPx, -85.0, 85.0);
+        deathCamPitch = (float) Math.clamp(deathCamPitch - dy * degreesPerPx, -85.0, 85.0);
     }
 
     /** 自由观战滚轮缩放。 */
     public void deathCamScroll(double delta) {
-        deathCamDistance = Mth.clamp(deathCamDistance - delta * 0.6, 0.8, 30.0);
+        deathCamDistance = Math.clamp(deathCamDistance - delta * 0.6, 0.8, 30.0);
     }
 
     /**

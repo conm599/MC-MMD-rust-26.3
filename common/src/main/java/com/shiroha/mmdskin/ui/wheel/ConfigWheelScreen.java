@@ -71,13 +71,13 @@ public class ConfigWheelScreen extends AbstractWheelScreen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
-        renderWheelBase(guiGraphics, mouseX, mouseY, partialTick, buildEntries());
+    public void extractRenderState(GuiGraphicsExtractor guiGraphics) {
+        renderWheelBase(guiGraphics, guiGraphics.mouseX(), guiGraphics.mouseY(), guiGraphics.partialTicks(), buildEntries());
 
         String centerText = selectedSlot >= 0 ? configSlots.get(selectedSlot).name : "MMD Skin";
         renderCenterBubble(guiGraphics, centerText, style.lineColor());
 
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
+        super.extractRenderState(guiGraphics);
     }
 
     @Override

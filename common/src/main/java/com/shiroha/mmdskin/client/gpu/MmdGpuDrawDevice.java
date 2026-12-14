@@ -30,6 +30,7 @@ import com.shiroha.mmdskin.client.texture.TextureLease;
 import com.shiroha.mmdskin.client.texture.TextureRepository;
 import com.shiroha.mmdskin.config.ConfigManager;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.util.Mth;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -162,6 +163,7 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
         // 表现为 MMD 模型无视地形遮挡、直接盖在方块上。
         try (RenderPass pass = encoder.createRenderPass(
                 () -> isTargetOverride ? "MMD inventory PiP pass" : "MMD entity pass",
+                RenderPassLayouts.COLOR_DEPTH,
                 color,
                 java.util.Optional.empty(),
                 depth,
@@ -431,7 +433,7 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                 GpuFormat.RGBA8_UNORM, 1, 1, 1, 1);
         try (NativeImage image = new NativeImage(1, 1, false)) {
             image.setPixel(0, 0, 0xFFFFFFFF);
-            encoder.writeToTexture(whiteTexture, image);
+            image.writeToGpuTexture(encoder, whiteTexture);
         }
         return whiteTexture;
     }

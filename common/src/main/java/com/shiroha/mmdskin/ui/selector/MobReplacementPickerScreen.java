@@ -84,18 +84,18 @@ public final class MobReplacementPickerScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractBackground(GuiGraphicsExtractor guiGraphics) {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor guiGraphics) {
         updateLayout();
-        updateHoverState(mouseX, mouseY);
+        updateHoverState(guiGraphics.mouseX(), guiGraphics.mouseY());
         updateScrollAnimation();
 
         drawFrame(guiGraphics);
         drawModelList(guiGraphics);
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
+        super.extractRenderState(guiGraphics);
     }
 
     @Override
@@ -136,7 +136,7 @@ public final class MobReplacementPickerScreen extends Screen {
         if (!layout.listBox.contains(mouseX, mouseY)) {
             return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
         }
-        targetScroll = Mth.clamp(targetScroll - (float) scrollY * 12.0f, 0.0f, maxScroll());
+        targetScroll = Math.clamp(targetScroll - (float) scrollY * 12.0f, 0.0f, maxScroll());
         return true;
     }
 
@@ -187,7 +187,7 @@ public final class MobReplacementPickerScreen extends Screen {
     }
 
     private void updateLayout() {
-        int panelWidth = Mth.clamp(Math.round(this.width * 0.24f), MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+        int panelWidth = Math.clamp(Math.round(this.width * 0.24f), MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
         int panelHeight = Math.max(MIN_WINDOW_HEIGHT, this.height - WINDOW_MARGIN * 2);
         int panelX = this.width - panelWidth - WINDOW_MARGIN;
         int panelY = WINDOW_MARGIN;
@@ -219,8 +219,8 @@ public final class MobReplacementPickerScreen extends Screen {
         }
 
         float maxScroll = maxScroll();
-        targetScroll = Mth.clamp(targetScroll, 0.0f, maxScroll);
-        animatedScroll = Mth.clamp(animatedScroll, 0.0f, maxScroll);
+        targetScroll = Math.clamp(targetScroll, 0.0f, maxScroll);
+        animatedScroll = Math.clamp(animatedScroll, 0.0f, maxScroll);
     }
 
     private void refreshModels() {

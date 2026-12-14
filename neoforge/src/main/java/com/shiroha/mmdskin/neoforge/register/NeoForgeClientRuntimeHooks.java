@@ -27,7 +27,7 @@ import net.minecraft.client.Minecraft;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.neoforged.neoforge.client.event.RenderGuiEvent;
+import net.neoforged.neoforge.client.event.RenderHudEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 
@@ -146,7 +146,7 @@ final class NeoForgeClientRuntimeHooks {
      * 事件带的是 26.3 的 {@code GuiGraphicsExtractor}，与 common 的 PerformanceHud 匹配。
      */
     @SubscribeEvent
-    public void onRenderGui(RenderGuiEvent.Post event) {
+    public void onRenderGui(RenderHudEvent.Post event) {
         PerformanceHud.render(event.getGuiGraphics());
     }
 

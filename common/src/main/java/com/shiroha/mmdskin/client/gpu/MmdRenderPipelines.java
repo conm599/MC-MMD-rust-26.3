@@ -1,6 +1,8 @@
 // 负责定义并验证 Minecraft 26.3 MMD RenderPipeline 变体。
 package com.shiroha.mmdskin.client.gpu;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.device.GpuDevice;
@@ -11,14 +13,14 @@ import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.shiroha.mmdskin.bridge.render.NativeRenderDataPort;
 import com.shiroha.mmdskin.client.draw.PipelineVariant;
 import net.minecraft.client.renderer.BindGroupLayouts;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.client.renderer.ShaderManager;
+import net.minecraft.resources.FileToIdConverter;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -198,7 +200,9 @@ public final class MmdRenderPipelines {
         ready = valid;
         gpuReady = validGpu;
         if (!valid) {
-            LOGGER.error("MMD 管线编译失败，本次回退原版渲染（检查 mmdskin 着色器是否与 MC 26.3 的 UBO 规范匹配）");
+            LOGGER.error("MMD 管线编译失败，本次回退原版渲染（检查 mmdskin 着色器是否与 MC 26.4 的 UBO 规范匹配）");
+        } else {
+            LOGGER.debug("MMD 管线激活成功: valid={}, gpuReady={}", valid, validGpu);
         }
         return valid;
     }
@@ -261,7 +265,7 @@ public final class MmdRenderPipelines {
      */
     private static CompiledRenderPipeline resolveCompiled(RenderPipeline pipeline) {
         try {
-            return RenderSystem.getCompiledPipelineNullable(pipeline);
+            return RenderSystem.getCompiledPipelineNullable(pipeline, RenderPassLayouts.COLOR_DEPTH.subpass(0));
         } catch (RuntimeException exception) {
             LOGGER.debug("MMD 管线尚未进入 Minecraft 管线缓存: {}", pipeline.getLocation());
             return null;
@@ -285,9 +289,11 @@ public final class MmdRenderPipelines {
                                    Collection<RenderPipeline> pipelines,
                                    Map<RenderPipeline, CompiledRenderPipeline> compiled) {
         boolean valid = true;
+        var builder = RenderSystem.getPipelineBuilder();
+        var subpass = RenderPassLayouts.COLOR_DEPTH.subpass(0);
         for (RenderPipeline pipeline : pipelines) {
             try {
-                CompiledRenderPipeline result = device.compilePipeline(pipeline, shaderSource, COMPILE_EXECUTOR)
+                CompiledRenderPipeline result = builder.compilePipeline(pipeline, subpass, shaderSource, COMPILE_EXECUTOR)
                         .join()
                         .finishCompile();
                 if (result == null) {
@@ -407,7 +413,7 @@ public final class MmdRenderPipelines {
 
         @Override
         public String getShader(Identifier id, ShaderType type) {
-            Identifier file = type.idConverter().idToFile(id);
+            Identifier file = new FileToIdConverter(ShaderManager.SHADER_PATH, type.getExtension()).idToFile(id);
             Resource resource = lastResource(file);
             if (resource == null) {
                 // 原版这里是返回 null（PipelineBuilder 会打 "Couldn't find source for ..."），

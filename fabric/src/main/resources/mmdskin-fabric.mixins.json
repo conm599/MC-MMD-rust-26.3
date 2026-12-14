@@ -25,7 +25,8 @@
     "KeyboardInputMixin",
     "EntityMixin",
     "GuiEntityRendererMixin",
-    "PictureInPictureRendererMixin"
+    "PictureInPictureRendererMixin",
+    "EntityRenderersMixin"
   ],
   "injectors": {
     "defaultRequire": 1
