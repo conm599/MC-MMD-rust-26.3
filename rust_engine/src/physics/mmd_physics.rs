@@ -82,6 +82,8 @@ pub struct MMDPhysics {
     dynamic_rb_order: Vec<usize>,
     cloth_body_set: HashSet<usize>,
     last_soft_solver_enabled: bool,
+    last_gravity_y: f32,
+    joints_enabled: bool,
 }
 
 impl MMDPhysics {
@@ -99,7 +101,7 @@ impl MMDPhysics {
             -98.0
         };
         let world = BulletWorld::new(0.0, safe_gravity, 0.0)?;
-        Self::apply_solver_mode(&world, config.soft_solver_enabled);
+        Self::apply_solver_mode(&world, config.soft_solver_enabled, safe_fps);
 
         if config.debug_log {
             log::info!(
@@ -135,6 +137,8 @@ impl MMDPhysics {
             dynamic_rb_order: Vec::new(),
             cloth_body_set: HashSet::new(),
             last_soft_solver_enabled: config.soft_solver_enabled,
+            last_gravity_y: safe_gravity,
+            joints_enabled: config.joints_enabled,
         })
     }
 
@@ -248,7 +252,8 @@ impl MMDPhysics {
             .reserve(self.dynamic_bone_indices.len());
 
         self.world.set_kinematic_filter(config.kinematic_filter);
-        Self::apply_solver_mode(&self.world, config.soft_solver_enabled);
+        self.joints_enabled = config.joints_enabled;
+        Self::apply_solver_mode(&self.world, config.soft_solver_enabled, self.fps);
         self.last_soft_solver_enabled = config.soft_solver_enabled;
 
         // 先记录动态刚体元数据并预分配防抖/运动学缓存，在首次防穿模求解时补全骨骼层级与部位识别
@@ -470,16 +475,44 @@ impl MMDPhysics {
     ///
     /// Bullet3 没有内置全局速度限制，需在每步后手动截断超速刚体，
     /// 防止卡顿帧或极端力导致的物理爆炸；完全静止且稳定后自动跳过子步休眠省电。
+    pub fn joints_enabled(&self) -> bool {
+        self.joints_enabled
+    }
+
     pub fn step_simulation(&mut self, delta_time: f32, config: &PhysicsConfig) {
         if !delta_time.is_finite() || delta_time <= 0.0 {
             return;
         }
-        if config.soft_solver_enabled != self.last_soft_solver_enabled {
-            Self::apply_solver_mode(&self.world, config.soft_solver_enabled);
-            for joint in &self.joints {
-                joint.apply_solver_mode(config.soft_solver_enabled);
+        let safe_fps = if config.physics_fps.is_finite() {
+            config.physics_fps.clamp(1.0, 240.0)
+        } else {
+            60.0
+        };
+        let safe_gravity = if config.gravity_y.is_finite() {
+            config.gravity_y
+        } else {
+            -98.0
+        };
+        self.max_substep_count = config.max_substep_count.max(1);
+
+        let gravity_changed = (safe_gravity - self.last_gravity_y).abs() > 1.0e-4;
+        if gravity_changed {
+            self.world.set_gravity(0.0, safe_gravity, 0.0);
+            self.last_gravity_y = safe_gravity;
+            self.idle_settled_frames = 0;
+        }
+
+        let fps_changed = (safe_fps - self.fps).abs() > 0.5;
+        let solver_changed = config.soft_solver_enabled != self.last_soft_solver_enabled;
+        if solver_changed || fps_changed {
+            self.fps = safe_fps;
+            Self::apply_solver_mode(&self.world, config.soft_solver_enabled, safe_fps);
+            if solver_changed {
+                for joint in &self.joints {
+                    joint.apply_solver_mode(config.soft_solver_enabled);
+                }
+                self.last_soft_solver_enabled = config.soft_solver_enabled;
             }
-            self.last_soft_solver_enabled = config.soft_solver_enabled;
             self.idle_settled_frames = 0;
         }
         if config.idle_stabilize_enabled && self.idle_settled_frames >= 15 {
@@ -1368,11 +1401,20 @@ impl MMDPhysics {
             .collect();
     }
 
-    fn apply_solver_mode(world: &BulletWorld, soft_solver: bool) {
-        if soft_solver {
-            world.set_solver_params(24, 0.0005, 0.15);
+    fn apply_solver_mode(world: &BulletWorld, soft_solver: bool, physics_fps: f32) {
+        let clamped_fps = if physics_fps.is_finite() {
+            physics_fps.clamp(15.0, 240.0)
         } else {
-            world.set_solver_params(10, 0.0, 0.2);
+            60.0
+        };
+        let low_fps_ratio = (60.0 / clamped_fps).max(1.0);
+        if soft_solver {
+            let iters = ((24.0 * low_fps_ratio.powf(0.5)).round() as i32).max(24);
+            world.set_solver_params(iters, 0.0005, 0.15);
+        } else {
+            // 低物理帧率（如 30 FPS，fixed_dt 翻倍）下仅 10 次迭代无法收敛 12 节以上长裙链，按步长比补偿迭代次数
+            let iters = ((10.0 * low_fps_ratio.powf(1.5)).round() as i32).max(10);
+            world.set_solver_params(iters, 0.0, 0.2);
         }
     }
 
@@ -1646,5 +1688,110 @@ mod tests {
 
         let inverted = Vec3::new(0.0, 0.0, 0.35);
         assert!(should_flip_skirt_outward(inverted, outward, 0.1225, 0.8));
+    }
+
+    #[test]
+    fn test_low_physics_fps_dynamic_sync_and_solver_stability() {
+        let saved_cfg = crate::physics::config::get_config();
+        let mut cfg = saved_cfg.clone();
+        cfg.enabled = true;
+        cfg.gravity_y = -98.0;
+        cfg.physics_fps = 30.0;
+        cfg.max_substep_count = 5;
+        cfg.joints_enabled = true;
+        cfg.idle_stabilize_enabled = false;
+        cfg.soft_solver_enabled = false;
+        crate::physics::config::set_config(cfg.clone());
+
+        let chain_len = 13usize; // 1 root Static + 12 dynamic skirt links
+        let step_y = 0.25f32;
+        let mut bone_transforms = Vec::with_capacity(chain_len);
+        let mut bone_manager = crate::skeleton::BoneManager::new();
+
+        for i in 0..chain_len {
+            let y = 10.0 - (i as f32) * step_y;
+            bone_transforms.push(Mat4::from_translation(Vec3::new(0.0, y, 0.0)));
+            let mut bone = crate::skeleton::BoneLink::new(format!("b_{i}"));
+            bone.initial_position = Vec3::new(0.0, y, 0.0);
+            bone.parent_index = if i == 0 { -1 } else { (i - 1) as i32 };
+            bone_manager.add_bone(bone);
+        }
+        bone_manager.build_hierarchy();
+        bone_manager.update_transforms(false);
+
+        let pmx_rbs: Vec<mmd::pmx::rigid_body::RigidBody> = (0..chain_len)
+            .map(|i| mmd::pmx::rigid_body::RigidBody {
+                local_name: format!("rb_{i}"),
+                universal_name: String::new(),
+                bone_index: i as i32,
+                group: 0,
+                un_collision_group_flag: 0,
+                shape: mmd::pmx::rigid_body::RigidBodyShape::Sphere,
+                size: [0.1, 0.1, 0.1],
+                position: [0.0, 10.0 - (i as f32) * step_y, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                mass: 40.0 - (i as f32) * 1.5,
+                move_attenuation: 0.4,
+                rotation_attenuation: 0.4,
+                repulsion: 0.0,
+                friction: 0.5,
+                mode: if i == 0 {
+                    mmd::pmx::rigid_body::RigidBodyMode::Static
+                } else {
+                    mmd::pmx::rigid_body::RigidBodyMode::Dynamic
+                },
+            })
+            .collect();
+        let pmx_joints: Vec<mmd::pmx::joint::Joint> = (0..(chain_len - 1))
+            .map(|i| mmd::pmx::joint::Joint {
+                local_name: format!("j_{i}"),
+                universal_name: String::new(),
+                type_: mmd::pmx::joint::JointType::Spring6DOF,
+                rigid_body_a_index: i as i32,
+                rigid_body_b_index: (i + 1) as i32,
+                position: [0.0, 10.0 - ((i as f32) + 0.5) * step_y, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                position_min: [0.0, 0.0, 0.0],
+                position_max: [0.0, 0.0, 0.0],
+                rotation_min: [-0.2, -0.2, -0.2],
+                rotation_max: [0.2, 0.2, 0.2],
+                position_spring: [0.0, 0.0, 0.0],
+                rotation_spring: [10.0, 10.0, 10.0],
+            })
+            .collect();
+
+        let mut physics = MMDPhysics::new().expect("create MMDPhysics");
+        physics.build_physics(&pmx_rbs, &pmx_joints, &bone_transforms);
+        physics.initialize(&bone_transforms);
+        assert!((physics.fps - 30.0).abs() < 1e-3);
+
+        let initial_tail_y = bone_transforms[chain_len - 1].w_axis.y;
+        for _ in 0..90 {
+            physics.sync_bodies_with_model_velocity(
+                &bone_transforms,
+                1.0 / 60.0,
+                Mat4::IDENTITY,
+                &cfg,
+            );
+            physics.step_simulation(1.0 / 60.0, &cfg);
+        }
+        let mut out_transforms = bone_transforms.clone();
+        let _ = physics.get_dynamic_bone_transforms(&mut out_transforms, &bone_manager, &cfg);
+        let tail_dy_30 = out_transforms[chain_len - 1].w_axis.y - initial_tail_y;
+        assert!(
+            tail_dy_30 > -0.5,
+            "12-link chain collapsed at 30 FPS: dy={tail_dy_30}"
+        );
+
+        // 动态修改 physics_fps、max_substep_count、gravity_y 必须实时同步
+        cfg.physics_fps = 60.0;
+        cfg.max_substep_count = 8;
+        cfg.gravity_y = -49.0;
+        physics.step_simulation(1.0 / 60.0, &cfg);
+        assert!((physics.fps - 60.0).abs() < 1e-3);
+        assert_eq!(physics.max_substep_count, 8);
+        assert!((physics.last_gravity_y - (-49.0)).abs() < 1e-3);
+
+        crate::physics::config::set_config(saved_cfg);
     }
 }

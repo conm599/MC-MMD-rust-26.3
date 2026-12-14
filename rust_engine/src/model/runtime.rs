@@ -1276,13 +1276,14 @@ impl MmdModel {
         self.bone_manager.end_update();
     }
 
-    /// 更新 Morph 动画（无激活 Morph 且已清回基线时跳过数万顶点拷贝与签名扫描）
+    /// 更新 Morph 动画（GPU 蒙皮且无激活 Morph、已清回基线时跳过数万顶点拷贝与签名扫描；
+    /// CPU 蒙皮每帧会就地覆盖 update_positions，必须恢复基线后再做蒙皮）
     pub fn update_morph_animation(&mut self) {
         let active = self.morph_manager.has_any_active_morph();
-        if !active && !self.had_active_morph {
+        if self.gpu_skinning_enabled && !active && !self.had_active_morph {
             return;
         }
-        // 先将 update_positions 重置为原始顶点位置（因为 apply_morphs 是累加操作）
+        // 先将 update_positions 重置为原始顶点位置（因为 apply_morphs 是累加操作，且 CPU 蒙皮会就地改写）
         for (i, vertex) in self.vertices.iter().enumerate() {
             if i < self.update_positions.len() {
                 self.update_positions[i] = vertex.position;
@@ -1925,6 +1926,8 @@ impl MmdModel {
         let active = enabled && accepted;
         if self.gpu_skinning_enabled != active {
             self.gpu_skinning_enabled = active;
+            // 从 CPU 蒙皮切回 GPU 蒙皮时 update_positions 存的是上一帧蒙皮后坐标，必须强迫下帧清回基线
+            self.had_active_morph = true;
             self.render_revision = self.render_revision.wrapping_add(1);
         }
         accepted
@@ -2461,6 +2464,18 @@ impl MmdModel {
         // 全局开关 + per-model 开关双重检查
         if !config.enabled || !self.physics_enabled || self.physics.is_none() {
             return;
+        }
+
+        // 若「启用关节约束」在运行时被切换，重建物理世界使约束状态立即生效
+        if self
+            .physics
+            .as_ref()
+            .is_some_and(|p| p.joints_enabled() != config.joints_enabled)
+        {
+            self.init_physics();
+            if self.physics.is_none() {
+                return;
+            }
         }
 
         // 收集骨骼变换（复用缓冲区，resize + 索引赋值避免 push 分支开销）
@@ -3493,5 +3508,55 @@ mod tests {
 
         // 无有效骨骼权重的顶点只回退到 head_bone_y (12.0)，不用 neck_y (10.0)
         assert_eq!(model.head_vertex_mask, vec![false, true]);
+    }
+
+    #[test]
+    fn cpu_skinning_should_reset_positions_each_frame_without_active_morphs_and_when_toggling_to_gpu() {
+        let mut model = MmdModel::new();
+        model.vertices = vec![RuntimeVertex {
+            position: Vec3::new(0.0, 1.0, 0.0),
+            normal: Vec3::Y,
+            uv: Vec2::ZERO,
+        }];
+        model.weights = vec![VertexWeight::Bdef1 { bone: 0 }];
+        model.update_positions = vec![Vec3::new(0.0, 1.0, 0.0)];
+        model.update_normals = vec![Vec3::Y];
+        model.update_uvs = vec![Vec2::ZERO];
+
+        let mut root = BoneLink::new("root".to_string());
+        root.initial_position = Vec3::ZERO;
+        root.parent_index = -1;
+        model.bone_manager.add_bone(root);
+        model.bone_manager.build_hierarchy();
+        model
+            .bone_manager
+            .set_skinning_matrix(0, Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)));
+
+        // 第 1 帧 CPU 蒙皮（无激活 Morph）
+        model.update_morph_animation();
+        model.update();
+        let skinned_x = model.update_positions[0].x;
+        assert!((skinned_x - 2.0).abs() < 1e-4, "frame1 x={skinned_x}");
+
+        // 第 2 帧同样无激活 Morph：CPU 蒙皮不得把上一帧的 2.0 再次累加到 4.0
+        model.update_morph_animation();
+        model.update();
+        let frame2_x = model.update_positions[0].x;
+        assert!(
+            (frame2_x - 2.0).abs() < 1e-4,
+            "CPU skinning compounded across frames: x={frame2_x}"
+        );
+
+        // 切回 GPU 蒙皮时必须清回原始顶点坐标 0.0
+        model.materials = vec![MmdMaterial::default()];
+        model.submeshes = vec![SubMesh::new(0, 3, 0)];
+        model.indices = vec![0, 0, 0];
+        assert!(model.set_gpu_skinning_enabled(true));
+        model.update_morph_animation();
+        assert!(
+            model.update_positions[0].x.abs() < 1e-4,
+            "switching back to GPU skinning left CPU-skinned vertex dirty: {}",
+            model.update_positions[0].x
+        );
     }
 }

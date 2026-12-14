@@ -620,7 +620,7 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                 view.position(byteOffset);
                 encoder.writeToBuffer(
                         boneBuffer.slice((long) index * BONE_SLOT_BYTES, payloadBytes),
-                        view);
+                        view.slice());
             }
         }
 
