@@ -67,6 +67,8 @@ public class ConfigData {
     public boolean physicsEnabled = true;
     public float physicsGravityY = -98.0f;
     public float physicsFps = 60.0f;
+    /** 物理蓬松度基准偏移（以 60 帧为 0 点，-45 ~ +60；负值偏垂，正值更蓬松）。 */
+    public float physicsSpringBaselineOffset = 0.0f;
     public int physicsMaxSubstepCount = 5;
     public float physicsInertiaStrength = 0.5f;
     public float physicsMaxLinearVelocity = 20.0f;
@@ -221,6 +223,9 @@ public class ConfigData {
         toonOutlineB = clamp(toonOutlineB, 0.0f, 1.0f);
         maxPhysicsModelsPerFrame = Math.max(1, maxPhysicsModelsPerFrame);
         physicsLodMaxDistance = Math.max(0.0f, physicsLodMaxDistance);
+        physicsSpringBaselineOffset = Float.isFinite(physicsSpringBaselineOffset)
+                ? clamp(physicsSpringBaselineOffset, -45.0f, 60.0f)
+                : 0.0f;
         corpseKeepMode = normalizeCorpseKeepMode(corpseKeepMode);
         // 上下限与 1.20.1 的 ConfigData 归一化保持一致。26.3 移植时这些上限被放开了：
         // 每具尸体 = 1 个 native 模型实例 + 1 个 Bullet world（16 刚体 + 15 约束）

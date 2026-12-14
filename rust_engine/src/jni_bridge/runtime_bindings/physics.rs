@@ -77,6 +77,7 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysics
             idle_stabilize_enabled: get_config().idle_stabilize_enabled,
             global_collision_enabled: get_config().global_collision_enabled,
             soft_solver_enabled: get_config().soft_solver_enabled,
+            spring_baseline_offset: get_config().spring_baseline_offset,
         };
 
         set_config(config);
@@ -192,7 +193,28 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysics
         config.arm_avoidance_distance = if distance.is_finite() {
             distance.clamp(-0.35, 0.80)
         } else {
-            0.05
+            0.12
+        };
+        set_config(config);
+        Ok(())
+    });
+}
+
+// 设置物理蓬松度基准偏移（以 60 帧为 0 点，-45..=+60）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysicsSpringBaselineOffset(
+    _env: JNIEnv,
+    _class: JClass,
+    offset: jfloat,
+) {
+    bridge_or("SetPhysicsSpringBaselineOffset", (), || {
+        use crate::physics::config::{get_config, set_config};
+
+        let mut config = get_config();
+        config.spring_baseline_offset = if offset.is_finite() {
+            offset.clamp(-45.0, 60.0)
+        } else {
+            0.0
         };
         set_config(config);
         Ok(())

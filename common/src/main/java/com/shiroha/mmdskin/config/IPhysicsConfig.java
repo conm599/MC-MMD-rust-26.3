@@ -8,6 +8,8 @@ public interface IPhysicsConfig {
 
     default float getPhysicsFps() { return 60.0f; }
 
+    default float getPhysicsSpringBaselineOffset() { return 0.0f; }
+
     default int getPhysicsMaxSubstepCount() { return 5; }
 
     default float getPhysicsInertiaStrength() { return 0.5f; }

@@ -196,6 +196,10 @@ public final class ConfigManager {
         return provider != null ? provider.isPhysicsSoftSolverEnabled() : false;
     }
 
+    public static float getPhysicsSpringBaselineOffset() {
+        return provider != null ? provider.getPhysicsSpringBaselineOffset() : 0.0f;
+    }
+
     public static int getMaxPhysicsModelsPerFrame() {
         return provider != null ? provider.getMaxPhysicsModelsPerFrame() : 10;
     }

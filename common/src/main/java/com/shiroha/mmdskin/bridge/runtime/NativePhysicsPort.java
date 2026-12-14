@@ -23,4 +23,7 @@ public interface NativePhysicsPort {
 
     default void setSoftSolverEnabled(boolean enabled) {
     }
+
+    default void setSpringBaselineOffset(float offset) {
+    }
 }

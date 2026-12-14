@@ -343,6 +343,11 @@ public final class NativePortAdapters {
         }
 
         @Override
+        public void setSpringBaselineOffset(float offset) {
+            NativeBindings.SetPhysicsSpringBaselineOffset(offset);
+        }
+
+        @Override
         public boolean enterRagdoll(long modelHandle, float[] params) {
             return NativeBindings.RagdollEnable(modelHandle, params);
         }

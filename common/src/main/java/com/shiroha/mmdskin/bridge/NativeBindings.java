@@ -86,6 +86,8 @@ final class NativeBindings {
 
     static native void SetPhysicsSoftSolverEnabled(boolean enabled);
 
+    static native void SetPhysicsSpringBaselineOffset(float offset);
+
     static native boolean RagdollEnable(long modelHandle, float[] params);
 
     static native void RagdollSetFrozen(long modelHandle, boolean frozen);

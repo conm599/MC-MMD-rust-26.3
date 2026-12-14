@@ -317,6 +317,26 @@ public final class ModConfigScreen {
             .build());
 
         category.addEntry(entryBuilder
+            .startIntSlider(
+                Component.translatable("gui.mmdskin.mod_settings.physics_spring_baseline_offset"),
+                Math.round(data.physicsSpringBaselineOffset), -45, 60)
+            .setDefaultValue(0)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_spring_baseline_offset.tooltip"))
+            .setTextGetter(value -> {
+                int offset = value.intValue();
+                int equivFps = 60 + offset;
+                if (offset == 0) {
+                    return Component.translatable("gui.mmdskin.mod_settings.physics_spring_baseline_offset.default");
+                }
+                if (offset < 0) {
+                    return Component.translatable("gui.mmdskin.mod_settings.physics_spring_baseline_offset.negative", offset, equivFps);
+                }
+                return Component.translatable("gui.mmdskin.mod_settings.physics_spring_baseline_offset.positive", "+" + offset, equivFps);
+            })
+            .setSaveConsumer(value -> data.physicsSpringBaselineOffset = value.floatValue())
+            .build());
+
+        category.addEntry(entryBuilder
             .startIntSlider(Component.translatable("gui.mmdskin.mod_settings.physics_substeps"), data.physicsMaxSubstepCount, 1, 10)
             .setDefaultValue(5)
             .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_substeps.tooltip"))
@@ -748,6 +768,7 @@ public final class ModConfigScreen {
             NativePortAdapters.physics().setIdleStabilizeEnabled(data.physicsIdleStabilizeEnabled);
             NativePortAdapters.physics().setGlobalCollisionEnabled(data.physicsGlobalCollisionEnabled);
             NativePortAdapters.physics().setSoftSolverEnabled(data.physicsSoftSolverEnabled);
+            NativePortAdapters.physics().setSpringBaselineOffset(data.physicsSpringBaselineOffset);
         } catch (UnsatisfiedLinkError error) {
             LOGGER.warn("Physics JNI is unavailable; skip runtime physics config sync.", error);
         }
