@@ -208,7 +208,7 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                     double distanceSquared = commandDistanceSquared(modelMatrix, command);
                     boolean toon = isToon(request.pipeline());
                     draws.add(new PreparedDraw(request, modelMatrix, mesh, command, commandIndex,
-                            selectMainPipeline(request.pipeline(), command, transparent, guiContext),
+                            selectMainPipeline(request.pipeline(), command, transparent),
                             texture, textureLease, transparent, distanceSquared, sequence++, false, guiContext));
                     if (!guiContext && toon && uniforms.outlineEnabled()
                             && (command.flags() & NativeDrawCommand.FLAG_OUTLINE) != 0
@@ -391,16 +391,16 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
         return (double) cx * cx + (double) cy * cy + (double) cz * cz;
     }
 
-    private static PipelineVariant selectMainPipeline(PipelineVariant requested,
-                                                       NativeDrawCommand command,
-                                                       boolean transparent,
-                                                       boolean guiContext) {
+    static PipelineVariant selectMainPipeline(PipelineVariant requested,
+                                              NativeDrawCommand command,
+                                              boolean transparent) {
         if (requested == PipelineVariant.GLOWING) {
             return PipelineVariant.GLOWING;
         }
-        // PiP 使用 scale(s, s, -s) 反射矩阵，在部分投影/后端下可能影响正面绕序；
-        // 使用双面管线（withCull(false)）与原版 ENTITY_CUTOUT/ENTITY_TRANSLUCENT 保持一致。
-        boolean doubleSided = guiContext || (command.flags() & NativeDrawCommand.FLAG_DOUBLE_SIDED) != 0;
+        // PictureInPictureRenderer 的 scale(s, s, -s) 与 setupOrtho(..., orthoInvertY = true)
+        // 联用 rotateZ(PI) 后在裁剪空间仍保持正面绕序一致；必须严格尊重材质本身的 FLAG_DOUBLE_SIDED，
+        // 否则单面朝内的衬裙层（如"裙2"）在物品栏关闭剔除后会直接翻面盖住外裙。
+        boolean doubleSided = (command.flags() & NativeDrawCommand.FLAG_DOUBLE_SIDED) != 0;
         if (isToon(requested)) {
             if (transparent) {
                 return doubleSided ? PipelineVariant.TOON_TRANSLUCENT_DOUBLE_SIDED

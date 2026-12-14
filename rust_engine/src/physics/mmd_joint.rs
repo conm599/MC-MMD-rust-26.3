@@ -21,6 +21,8 @@ pub struct MmdJointData {
     pub rigid_body_b_index: i32,
     /// 旋转弹簧刚度（切换求解器模式时用于判定是否启用旋转弹簧）
     pub rotation_spring: [f32; 3],
+    /// 各旋转轴是否被静态锁死（rotation_min == rotation_max 且无旋转弹簧），锁死轴不应被蓬松度偏移软化
+    pub angular_axis_locked: [bool; 3],
     /// Bullet3 约束
     pub constraint: Option<BulletConstraint>,
 }
@@ -109,11 +111,21 @@ impl MmdJointData {
             }
         }
 
+        let angular_axis_locked = [
+            (pmx_joint.rotation_max[0] - pmx_joint.rotation_min[0]).abs() < 1e-4
+                && pmx_joint.rotation_spring[0].abs() < 1e-6,
+            (pmx_joint.rotation_max[1] - pmx_joint.rotation_min[1]).abs() < 1e-4
+                && pmx_joint.rotation_spring[1].abs() < 1e-6,
+            (pmx_joint.rotation_max[2] - pmx_joint.rotation_min[2]).abs() < 1e-4
+                && pmx_joint.rotation_spring[2].abs() < 1e-6,
+        ];
+
         let joint = Self {
             name: pmx_joint.local_name.clone(),
             rigid_body_a_index: pmx_joint.rigid_body_a_index,
             rigid_body_b_index: pmx_joint.rigid_body_b_index,
             rotation_spring: pmx_joint.rotation_spring,
+            angular_axis_locked,
             constraint,
         };
         joint.apply_solver_mode(soft_solver);
@@ -127,8 +139,18 @@ impl MmdJointData {
         };
         c.use_frame_offset(soft_solver);
         let stop_cfm = if soft_solver { 0.005 } else { 0.0 };
-        for axis in 0..6 {
-            c.set_param(BT_CONSTRAINT_STOP_ERP, 0.475, axis);
+        for axis in 0..3 {
+            c.set_param(BT_CONSTRAINT_STOP_ERP, 0.50, axis);
+            c.set_param(BT_CONSTRAINT_STOP_CFM, stop_cfm, axis);
+        }
+        for rot_idx in 0..3 {
+            let axis = (rot_idx + 3) as i32;
+            let erp = if self.angular_axis_locked[rot_idx] {
+                0.50
+            } else {
+                0.475
+            };
+            c.set_param(BT_CONSTRAINT_STOP_ERP, erp, axis);
             c.set_param(BT_CONSTRAINT_STOP_CFM, stop_cfm, axis);
         }
         for i in 0..3 {
@@ -160,6 +182,7 @@ impl MmdJointData {
         let Some(ref c) = self.constraint else {
             return;
         };
+        let locked_erp = compute_locked_stop_erp(effective_fps);
         let normalized_erp = compute_normalized_stop_erp(effective_fps, baseline_offset);
         let normalized_damping = compute_normalized_step_damping(
             soft_solver,
@@ -167,11 +190,28 @@ impl MmdJointData {
             solver_iterations,
             baseline_offset,
         );
-        for axis in 0..6 {
-            c.set_param(BT_CONSTRAINT_STOP_ERP, normalized_erp, axis);
+        // 线性轴 (0..2) 负责把裙摆/衣袖锚点牢牢挂在身体上，必须保持高刚性而不受蓬松度偏移软化；
+        // 仅可摆动角度轴 (3..5) 跟随蓬松度基准偏移缩放，被作者静态锁死 (min == max) 的结构轴同样保持锁紧。
+        for axis in 0..3 {
+            c.set_param(BT_CONSTRAINT_STOP_ERP, locked_erp, axis);
+            c.set_damping(axis, normalized_damping);
+        }
+        for rot_idx in 0..3 {
+            let axis = (rot_idx + 3) as i32;
+            let erp = if self.angular_axis_locked[rot_idx] {
+                locked_erp
+            } else {
+                normalized_erp
+            };
+            c.set_param(BT_CONSTRAINT_STOP_ERP, erp, axis);
             c.set_damping(axis, normalized_damping);
         }
     }
+}
+
+pub(crate) fn compute_locked_stop_erp(effective_fps: f32) -> f32 {
+    let safe_fps = effective_fps.clamp(15.0, 240.0);
+    (0.50_f32 * 60.0_f32 / safe_fps).clamp(0.20, 0.95)
 }
 
 pub(crate) fn compute_normalized_stop_erp(effective_fps: f32, baseline_offset: f32) -> f32 {
@@ -204,7 +244,9 @@ pub(crate) fn compute_normalized_step_damping(
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_normalized_step_damping, compute_normalized_stop_erp};
+    use super::{
+        compute_locked_stop_erp, compute_normalized_step_damping, compute_normalized_stop_erp,
+    };
 
     #[test]
     fn baseline_offset_scales_spring_stiffness_consistently_across_fps() {
@@ -229,5 +271,12 @@ mod tests {
         assert!((k_60 - k_120).abs() < 1e-4);
         assert!(compute_normalized_stop_erp(60.0, -45.0) < compute_normalized_stop_erp(60.0, 0.0));
         assert!(compute_normalized_stop_erp(60.0, 60.0) > compute_normalized_stop_erp(60.0, 0.0));
+
+        // 线性锚点与静态锁死轴不随蓬松度偏移软化，并在各帧率下保持稳固刚性（30 FPS 触及 0.95 安全上限）
+        assert!((compute_locked_stop_erp(30.0) - 0.95).abs() < 1e-4);
+        let lock_60 = 60.0 * compute_locked_stop_erp(60.0);
+        let lock_120 = 120.0 * compute_locked_stop_erp(120.0);
+        assert!((lock_60 - 30.0).abs() < 1e-4);
+        assert!((lock_120 - 30.0).abs() < 1e-4);
     }
 }

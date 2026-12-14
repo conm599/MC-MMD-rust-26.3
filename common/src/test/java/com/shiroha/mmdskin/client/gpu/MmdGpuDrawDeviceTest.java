@@ -2,8 +2,10 @@
 package com.shiroha.mmdskin.client.gpu;
 
 import com.shiroha.mmdskin.bridge.render.NativeDrawCommand;
+import com.shiroha.mmdskin.client.draw.PipelineVariant;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -22,6 +24,22 @@ class MmdGpuDrawDeviceTest {
 
         assertTrue(MmdGpuDrawDevice.requiresTransparentPipeline(false, transparent));
         assertTrue(MmdGpuDrawDevice.requiresTransparentPipeline(true, command(NativeDrawCommand.FLAG_VISIBLE)));
+    }
+
+    @Test
+    void shouldRespectMaterialDoubleSidedFlagForSingleAndDoubleSidedMaterials() {
+        NativeDrawCommand singleSided = command(NativeDrawCommand.FLAG_VISIBLE);
+        NativeDrawCommand doubleSided = command(
+                NativeDrawCommand.FLAG_VISIBLE | NativeDrawCommand.FLAG_DOUBLE_SIDED);
+
+        assertEquals(PipelineVariant.TOON,
+                MmdGpuDrawDevice.selectMainPipeline(PipelineVariant.TOON, singleSided, false));
+        assertEquals(PipelineVariant.TOON_DOUBLE_SIDED,
+                MmdGpuDrawDevice.selectMainPipeline(PipelineVariant.TOON, doubleSided, false));
+        assertEquals(PipelineVariant.OPAQUE,
+                MmdGpuDrawDevice.selectMainPipeline(PipelineVariant.OPAQUE, singleSided, false));
+        assertEquals(PipelineVariant.OPAQUE_DOUBLE_SIDED,
+                MmdGpuDrawDevice.selectMainPipeline(PipelineVariant.OPAQUE, doubleSided, false));
     }
 
     private static NativeDrawCommand command(int flags) {
