@@ -111,6 +111,9 @@ jar {
 	from("${rootProject.projectDir}/LICENSE") {
 		rename { "${it}_${base.archivesName.get()}"}
 	}
+	from("${rootProject.projectDir}/UPSTREAM_MIT_LICENSE") {
+		rename { "${it}_${base.archivesName.get()}"}
+	}
 }
 
 sourceSets {

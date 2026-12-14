@@ -1,6 +1,16 @@
-# 第三方库声明
+# 第三方库与上游原作版权声明
 
-本项目使用以下开源库。编译并分发二进制文件的用户应包含相应的许可证声明。
+本项目基于 **GNU General Public License v3.0（GPL v3）** 分发（见 [LICENSE](LICENSE)）。上游原作的 MIT 原始版权及许可声明保留于 [UPSTREAM_MIT_LICENSE](UPSTREAM_MIT_LICENSE)，编译并分发二进制文件的用户亦应包含本文件中列出的开源许可证声明。
+
+---
+
+## 上游原作与直接前身
+
+| 项目 | 作者 | 原始许可证 | 仓库地址 | 说明 |
+|------|------|------------|----------|------|
+| MC-MMD-rust | shiroha233 | MIT | https://github.com/shiroha-233/MC-MMD-rust | 本项目直接上游原作（`Copyright (c) 2026 shiroha`，见 [UPSTREAM_MIT_LICENSE](UPSTREAM_MIT_LICENSE)） |
+| KAIMyEntity-C | Gengorou-C | MIT | https://github.com/Gengorou-C/KAIMyEntity-C | Java 层架构直接前身 |
+| KAIMyEntity | kjkjkAIStudio, tarsin | MIT | https://github.com/kjkjkAIStudio/KAIMyEntity | 原始 Minecraft MMD 模组 |
 
 ---
 

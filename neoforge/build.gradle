@@ -103,8 +103,8 @@ tasks.named('processResources', ProcessResources).configure {
 		mod_id: 'mmdskin',
 		mod_name: '3D Skin Layers',
 		mod_version: project.version,
-		mod_authors: 'shiroha233, kjkjkAIStudio, asuka-mio, Gengorou-C',
-		mod_description: 'A mod that replaces Minecraft entity rendering with MMD models'
+		mod_authors: 'conm599, shiroha233, kjkjkAIStudio(原作者), asuka-mio, Gengorou-C',
+		mod_description: 'A mod that replaces Minecraft entity rendering with MMD models (forked from shiroha-233/MC-MMD-rust; based on KAIMyEntity)'
 	]
 
 	inputs.properties replaceProperties
@@ -116,6 +116,9 @@ tasks.named('processResources', ProcessResources).configure {
 
 jar {
 	from("${rootProject.projectDir}/LICENSE") {
+		rename { "${it}_${base.archivesName.get()}"}
+	}
+	from("${rootProject.projectDir}/UPSTREAM_MIT_LICENSE") {
 		rename { "${it}_${base.archivesName.get()}"}
 	}
 }

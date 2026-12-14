@@ -220,6 +220,13 @@ impl MorphManager {
         }
     }
 
+    /// 是否存在任何非零权重 Morph（用于空 Morph 帧跳过全顶点重置拷贝）
+    pub fn has_any_active_morph(&self) -> bool {
+        self.morphs
+            .iter()
+            .any(|m| m.weight.is_finite() && m.weight.abs() > MORPH_WEIGHT_EPSILON)
+    }
+
     /// 计算所有 Morph 的有效权重（递归展开 Group/Flip），写入外部缓冲区
     pub fn compute_effective_weights_into(&self, out: &mut [f32]) {
         for (i, morph) in self.morphs.iter().enumerate() {

@@ -1,7 +1,7 @@
 # NeoForge Mods.toml 配置文件
 modLoader = "javafml"
 loaderVersion = "${loader_version_range}"
-license = "MIT"
+license = "GPL-3.0-only"
 
 [[mods]]
 modId = "${mod_id}"

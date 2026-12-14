@@ -10,6 +10,7 @@ import com.shiroha.mmdskin.client.animation.ModelAnimationController;
 import com.shiroha.mmdskin.client.draw.FrameRenderQueue;
 import com.shiroha.mmdskin.client.frame.MmdFrameUpdater;
 import com.shiroha.mmdskin.client.frame.MmdModelFramePreparation;
+import com.shiroha.mmdskin.client.frame.PhysicsBudgetCoordinator;
 import com.shiroha.mmdskin.client.firstperson.FirstPersonRuntime;
 import com.shiroha.mmdskin.client.gpu.MmdGpuDrawDevice;
 import com.shiroha.mmdskin.client.inventory.InventoryRenderSession;
@@ -50,6 +51,7 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
     private final RenderMetrics metrics;
     private final SceneSession scenes;
     private final FirstPersonRuntime firstPerson;
+    private final PhysicsBudgetCoordinator physicsBudget = new PhysicsBudgetCoordinator();
     private long frameId;
     private float frameDeltaSeconds = 1.0F / 20.0F;
 
@@ -176,9 +178,14 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
         return firstPerson;
     }
 
+    public PhysicsBudgetCoordinator physicsBudget() {
+        return physicsBudget;
+    }
+
     public void beginFrame(float deltaTicks) {
         frameQueue.clear();
         firstPerson.beginFrame();
+        physicsBudget.beginFrame(ConfigManager.getMaxPhysicsModelsPerFrame());
         frameId++;
         frameDeltaSeconds = deltaTicksToSeconds(deltaTicks);
     }
@@ -225,6 +232,7 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
         scenes.contribute(cameraX, cameraY, cameraZ, packedLight, frameId, frameDeltaSeconds);
         // 死亡布娃娃尸体：和其它 MMD 模型同一条链（Frame Queue → MmdGpuDrawDevice）
         RagdollRenderEntrypoint.contribute(cameraX, cameraY, cameraZ, frameId, frameDeltaSeconds);
+        physicsBudget.finishFrame();
         frameQueue.flush(drawDevice);
     }
 

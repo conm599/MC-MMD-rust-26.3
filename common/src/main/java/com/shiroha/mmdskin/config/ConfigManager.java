@@ -283,11 +283,15 @@ public final class ConfigManager {
     }
 
     public static int getRagdollPhysicsKeepSeconds() {
-        return provider != null ? provider.getRagdollPhysicsKeepSeconds() : 60;
+        return provider != null ? provider.getRagdollPhysicsKeepSeconds() : 5;
     }
 
     public static boolean isRagdollRandomPoseEnabled() {
         return provider != null ? provider.isRagdollRandomPoseEnabled() : true;
+    }
+
+    public static boolean isRagdollAutoFreezeAndLodEnabled() {
+        return provider != null ? provider.isRagdollAutoFreezeAndLodEnabled() : false;
     }
 
     public interface IConfigProvider extends IRenderConfig, IToonConfig, IPhysicsConfig, IVRConfig, IRagdollConfig {

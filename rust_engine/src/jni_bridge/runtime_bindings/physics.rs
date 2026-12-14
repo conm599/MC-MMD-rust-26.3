@@ -353,6 +353,18 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollIsA
     })
 }
 
+/// 布娃娃是否已倒地完全静止
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollIsSettled(
+    _env: JNIEnv,
+    _class: JClass,
+    model: jlong,
+) -> jboolean {
+    with_model_or("RagdollIsSettled", model, 0, |m| {
+        Ok(u8::from(m.is_ragdoll_settled()))
+    })
+}
+
 /// 布娃娃调试信息（JSON）
 #[no_mangle]
 pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollGetDebugInfo(

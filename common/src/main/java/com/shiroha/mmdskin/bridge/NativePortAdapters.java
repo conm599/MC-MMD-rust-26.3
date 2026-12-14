@@ -371,6 +371,11 @@ public final class NativePortAdapters {
         }
 
         @Override
+        public boolean isRagdollSettled(long modelHandle) {
+            return NativeBindings.RagdollIsSettled(modelHandle);
+        }
+
+        @Override
         public void setRagdollFrozen(long modelHandle, boolean frozen) {
             NativeBindings.RagdollSetFrozen(modelHandle, frozen);
         }

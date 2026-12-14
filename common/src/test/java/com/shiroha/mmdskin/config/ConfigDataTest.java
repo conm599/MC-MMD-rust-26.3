@@ -179,6 +179,29 @@ class ConfigDataTest {
         }
     }
 
+    @Test
+    void shouldDefaultRagdollAutoFreezeOffAndClampPhysicsKeepToAtLeastFiveSeconds() throws Exception {
+        ConfigData data = new ConfigData();
+        assertFalse(data.ragdollAutoFreezeAndLodEnabled);
+        assertEquals(5, data.ragdollPhysicsKeepSeconds);
+
+        data.ragdollPhysicsKeepSeconds = 1;
+        invokeNormalize(data);
+        assertEquals(5, data.ragdollPhysicsKeepSeconds);
+    }
+
+    @Test
+    void shouldMigrateLegacyDefaultSixtySecondRagdollPhysicsToFiveSeconds(@TempDir Path tempDir) throws IOException {
+        Files.writeString(tempDir.resolve("config.json"),
+                "{\n  \"schemaVersion\": 3,\n  \"ragdollPhysicsKeepSeconds\": 60\n}",
+                StandardCharsets.UTF_8);
+
+        ConfigData loaded = ConfigData.load(tempDir);
+
+        assertFalse(loaded.ragdollAutoFreezeAndLodEnabled);
+        assertEquals(5, loaded.ragdollPhysicsKeepSeconds);
+    }
+
     private static void invokeNormalize(ConfigData data) throws Exception {
         Method method = ConfigData.class.getDeclaredMethod("normalize");
         method.setAccessible(true);

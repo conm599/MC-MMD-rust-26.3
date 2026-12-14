@@ -9,7 +9,7 @@
 
 面向 Minecraft **26.3** 的 MMD（MikuMikuDance）模型、动画和物理模组。
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
 > 26.3 移植说明见 [PORTING-26.3-STATUS.md](PORTING-26.3-STATUS.md)。
 > 上游 1.21.5 版本见 [shiroha-233/MC-MMD-rust](https://github.com/shiroha-233/MC-MMD-rust)。
@@ -298,7 +298,7 @@ EntityPlayer/
 |--------|------|
 | **启用布娃娃** | 死亡时生成带物理的 ragdoll 尸体 |
 | **尸体保留方式** | 按时长 / 按半径 / 不保留 |
-| **尸体物理保持时长** | 0 ~ 3600 秒；到期冻结尸体物理（姿势保持、跳过模拟），0 = 永久模拟 |
+| **尸体物理保持时长** | 5 ~ 3600 秒（默认 5 秒）；到期冻结尸体物理（姿势保持、跳过模拟） |
 | **隐藏死亡白烟** | 隐藏原版死亡粒子 |
 | **劫持死亡屏** | 透明死亡屏 + 自由观战相机（困难模式完全放行原版行为） |
 
@@ -357,9 +357,25 @@ cargo build --release --locked
 
 产物在 `fabric/build/libs/`。
 
-## 许可证
+## 许可证与版权声明
 
-本项目采用 MIT 许可证 - 详见 [LICENSE](LICENSE) 文件。
+本项目及其本分支修改部分采用 **GNU General Public License v3.0（GPL v3）** 开源——详见 [LICENSE](LICENSE) 文件。
+
+### 原作者与上游版权保留声明
+
+本项目衍生自以下开源项目，依法完整保留原作者信息与上游 MIT 原始版权及许可声明（详见 [UPSTREAM_MIT_LICENSE](UPSTREAM_MIT_LICENSE) 与 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)）：
+
+- **上游原作**: [MC-MMD-rust](https://github.com/shiroha-233/MC-MMD-rust) — `Copyright (c) 2026 shiroha`（原 MIT 许可证，完整文本保留于 [UPSTREAM_MIT_LICENSE](UPSTREAM_MIT_LICENSE)）
+- **社区前身**: [KAIMyEntity-C](https://github.com/Gengorou-C/KAIMyEntity-C)（`Gengorou-C`，MIT 许可证）
+- **原始模组**: [KAIMyEntity](https://github.com/kjkjkAIStudio/KAIMyEntity)（`kjkjkAIStudio`、`tarsin`，MIT 许可证）
+
+## 贡献者
+
+1. **`conm599`** — 本仓库当前维护与二次开发（26.2 / 26.3 适配改进、第一人称视野与挖掘交互校准、本地玩家模型覆盖、物理防穿模与求解器模式、布娃娃随机倒地与多人/多尸体性能优化）
+2. **`shiroha233`** — `MC-MMD-rust` 上游原作者（Rust 引擎与 26.x 核心架构）
+3. **`kjkjkAIStudio`** — `KAIMyEntity` 原作者
+4. **`asuka-mio`** — 上游早期贡献者
+5. **`Gengorou-C`** — `KAIMyEntity-C` 作者
 
 ## 致谢
 

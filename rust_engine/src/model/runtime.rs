@@ -174,6 +174,7 @@ pub struct MmdModel {
     geometry_morph_signature: u64,
     material_morph_signature: u64,
     effective_morph_weights: Vec<f32>,
+    had_active_morph: bool,
     gpu_skinning_enabled: bool,
     /// GPU 蒙皮拓扑缓存。
     ///
@@ -330,6 +331,7 @@ impl MmdModel {
             geometry_morph_signature: u64::MAX,
             material_morph_signature: u64::MAX,
             effective_morph_weights: Vec::new(),
+            had_active_morph: true,
             gpu_skinning_enabled: false,
             gpu_skinning_topology: Mutex::new(None),
             is_vrm: false,
@@ -1274,8 +1276,12 @@ impl MmdModel {
         self.bone_manager.end_update();
     }
 
-    /// 更新 Morph 动画
+    /// 更新 Morph 动画（无激活 Morph 且已清回基线时跳过数万顶点拷贝与签名扫描）
     pub fn update_morph_animation(&mut self) {
+        let active = self.morph_manager.has_any_active_morph();
+        if !active && !self.had_active_morph {
+            return;
+        }
         // 先将 update_positions 重置为原始顶点位置（因为 apply_morphs 是累加操作）
         for (i, vertex) in self.vertices.iter().enumerate() {
             if i < self.update_positions.len() {
@@ -1288,7 +1294,7 @@ impl MmdModel {
 
         // 将 UV Morph 偏移应用到 UV 缓冲区
         let uv_deltas = self.morph_manager.get_uv_morph_deltas();
-        if !uv_deltas.is_empty() {
+        if !uv_deltas.is_empty() && (active || self.had_active_morph) {
             for (i, vertex) in self.vertices.iter().enumerate() {
                 if i < self.update_uvs.len() && i < uv_deltas.len() {
                     self.update_uvs[i] = vertex.uv + uv_deltas[i];
@@ -1296,6 +1302,7 @@ impl MmdModel {
             }
         }
         self.refresh_morph_revisions();
+        self.had_active_morph = active;
     }
 
     /// 更新骨骼动画（物理前/后）
@@ -2378,6 +2385,11 @@ impl MmdModel {
     /// 布娃娃是否激活
     pub fn is_ragdoll_active(&self) -> bool {
         self.ragdoll.is_some()
+    }
+
+    /// 布娃娃是否已倒地完全静止（线速度与角速度均接近 0，可提前冻结物理省 CPU）
+    pub fn is_ragdoll_settled(&self) -> bool {
+        self.ragdoll.as_ref().is_some_and(|r| r.is_settled())
     }
 
     /// 设置布娃娃地面高度（模型局部单位）
