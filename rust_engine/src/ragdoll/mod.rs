@@ -193,6 +193,8 @@ impl MmdRagdoll {
             p.initial_velocity = Vec3::ZERO;
         }
         let world = BulletWorld::new(0.0, p.gravity_y, 0.0)?;
+        // 布娃娃使用运动学地面盒与动态尸体刚体碰撞，必须保持运动学过滤与 MMD 代理开关全部关闭
+        world.set_collision_flags(false, false, false);
 
         // 5. 地面（运动学薄盒，可整体平移）
         let ground_half_y = 0.25;
@@ -955,5 +957,53 @@ mod tests {
             compute_random_part_impulse(spec::R_UPPER_ARM, 424242, UNIT_TO_M, front_lh, side_lh);
         assert!((l_arm_lin - r_arm_lin).length() > 0.5);
         assert!((l_arm_ang - r_arm_ang).length() > 0.5);
+    }
+
+    #[test]
+    fn kinematic_ground_blocks_dynamic_ragdoll_body_by_default() {
+        let world = BulletWorld::new(0.0, -9.81 / UNIT_TO_M, 0.0).expect("BulletWorld 创建失败");
+        let ground_half_y = 0.25f32;
+        let ground_shape = BulletShape::r#box(160.0, ground_half_y, 160.0).unwrap();
+        let ground_info = RigidBodyInfo {
+            mass: 0.0,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            friction: 0.75,
+            restitution: 0.0,
+            additional_damping: false,
+            is_kinematic: true,
+            disable_deactivation: true,
+            no_contact_response: false,
+            initial_transform: Mat4::from_translation(Vec3::new(0.0, -ground_half_y, 0.0)),
+        };
+        let ground = BulletRigidBody::new(&ground_info, &ground_shape).unwrap();
+        world.add_rigid_body(&ground, GROUP_GROUND, MASK_GROUND);
+
+        let radius = 0.5f32;
+        let body_shape = BulletShape::capsule(radius, 1.0).unwrap();
+        let body_info = RigidBodyInfo {
+            mass: 5.0,
+            linear_damping: 0.22,
+            angular_damping: 0.55,
+            friction: 0.70,
+            restitution: 0.04,
+            additional_damping: false,
+            is_kinematic: false,
+            disable_deactivation: true,
+            no_contact_response: false,
+            initial_transform: Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+        };
+        let body = BulletRigidBody::new(&body_info, &body_shape).unwrap();
+        world.add_rigid_body(&body, GROUP_BODY, MASK_BODY);
+
+        for _ in 0..90 {
+            world.step(1.0 / 60.0, 5, 1.0 / 60.0);
+        }
+
+        let final_y = body.get_position().y;
+        assert!(
+            final_y > 0.35,
+            "动态刚体应被运动学地面托住而不能穿透下沉，当前 final_y={final_y}"
+        );
     }
 }

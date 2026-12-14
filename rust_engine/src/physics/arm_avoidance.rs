@@ -236,7 +236,7 @@ impl ArmAvoidanceState {
 
         let arm_len = (wrist_pos - shoulder_pos).length().max(1.0);
         let forearm_mid = elbow_pos.lerp(wrist_pos, 0.5);
-        let hand_tip = wrist_pos + (wrist_pos - forearm_mid) * 0.35;
+        let hand_tip = wrist_pos + (wrist_pos - forearm_mid) * 0.55;
         let base_samples = [elbow_pos, forearm_mid, wrist_pos, hand_tip];
 
         // 1. 测量未偏转原始姿态下需要的外展角（提高基础贴身安全裕量 + 玩家微调，覆盖指尖边缘）
@@ -246,7 +246,7 @@ impl ArmAvoidanceState {
             shoulder_pos,
             arm_len,
             &base_samples,
-            0.24 + user_distance_offset.max(0.0) * 0.4,
+            0.26 + user_distance_offset.max(0.0) * 0.45,
         );
 
         // 2. 15 次采样去除最大值和最小值后的平均值

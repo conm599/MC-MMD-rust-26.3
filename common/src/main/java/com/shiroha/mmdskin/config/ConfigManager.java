@@ -177,7 +177,7 @@ public final class ConfigManager {
     }
 
     public static float getPhysicsArmAvoidanceDistance() {
-        return provider != null ? provider.getPhysicsArmAvoidanceDistance() : 0.05f;
+        return provider != null ? provider.getPhysicsArmAvoidanceDistance() : 0.12f;
     }
 
     public static boolean isPhysicsClothLegCollisionEnabled() {
@@ -287,7 +287,7 @@ public final class ConfigManager {
     }
 
     public static boolean isRagdollRandomPoseEnabled() {
-        return provider != null ? provider.isRagdollRandomPoseEnabled() : true;
+        return provider != null ? provider.isRagdollRandomPoseEnabled() : false;
     }
 
     public static boolean isRagdollAutoFreezeAndLodEnabled() {

@@ -2330,6 +2330,7 @@ impl MmdModel {
             &self.joints,
             &self.physics_bone_transforms_buf,
         );
+        physics.init_proxy_colliders(&self.bone_manager, &self.physics_bone_transforms_buf);
         physics.initialize(&self.physics_bone_transforms_buf);
 
         self.physics = Some(physics);
@@ -2491,21 +2492,12 @@ impl MmdModel {
         // 拆分借用：先取出 physics 避免同时借用 self
         let mut physics = self.physics.take().unwrap();
 
-        // 1. 同步运动学刚体
-        physics.sync_bodies_with_model_velocity(
+        // 1+2. 统一物理步进（子步插值跟骨 + Bullet 原生代理胶囊 + 6DOF 关节同轮次收敛）
+        physics.step_physics_with_bones(
             &self.physics_bone_transforms_buf,
+            &self.bone_manager,
             delta_time,
             model_transform,
-            &config,
-        );
-
-        // 2. Bullet3 步进（传入 config 避免内部重复 get_config）
-        physics.step_simulation(delta_time, &config);
-
-        // 2.5 全局身体防穿模（躯干/骨盆/胸/头/手臂）+ 衣物/裙摆防腿穿模
-        physics.resolve_body_and_cloth_collisions(
-            &mut self.physics_bone_transforms_buf,
-            &self.bone_manager,
             &config,
         );
 
