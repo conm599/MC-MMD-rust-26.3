@@ -51,11 +51,15 @@ public final class SceneSession implements AutoCloseable {
                 frameId, deltaSeconds);
     }
 
-    public void remove() {
+    public void releaseLease() {
         if (lease != null) {
             lease.close();
             lease = null;
         }
+    }
+
+    public void remove() {
+        releaseLease();
         placement = null;
     }
 

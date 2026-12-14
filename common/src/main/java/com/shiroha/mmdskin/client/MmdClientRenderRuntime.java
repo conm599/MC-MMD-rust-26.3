@@ -182,6 +182,16 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
         return physicsBudget;
     }
 
+    /**
+     * 在设置保存等配置变更后重建所有活跃模型实例，确保物理求解器、胶囊标定与开关状态从干净初态生效。
+     */
+    public void reloadAllModels() {
+        frameQueue.clear();
+        firstPerson.reset();
+        scenes.releaseLease();
+        models.invalidateAll();
+    }
+
     public void beginFrame(float deltaTicks) {
         frameQueue.clear();
         firstPerson.beginFrame();

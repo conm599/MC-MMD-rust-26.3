@@ -19,6 +19,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseable {
     private static final Logger LOGGER = LogManager.getLogger();
@@ -33,6 +34,7 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
     private final long retryDelayMillis;
     private final ModelDisposalListener disposalListener;
     private final ModelBoundsLoader boundsLoader;
+    private final Function<String, ModelSource> sourceFinder;
     private final Map<ModelKey, Entry> entries = new ConcurrentHashMap<>();
     private final Map<String, ModelBounds> boundsByModelName = new ConcurrentHashMap<>();
 
@@ -59,6 +61,17 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
                            Clock clock, Duration retryDelay,
                            ModelDisposalListener disposalListener,
                            ModelBoundsLoader boundsLoader) {
+        this(loader, animations, modelAccess, modelMatrices, loadExecutor, clock, retryDelay,
+                disposalListener, boundsLoader, ModelSource::find);
+    }
+
+    ModelRepository(NativeModelLoadPort loader, NativeAnimationPort animations,
+                    NativeModelPort modelAccess, NativeModelMatrixPort modelMatrices,
+                    Executor loadExecutor,
+                    Clock clock, Duration retryDelay,
+                    ModelDisposalListener disposalListener,
+                    ModelBoundsLoader boundsLoader,
+                    Function<String, ModelSource> sourceFinder) {
         this.loader = loader;
         this.animations = animations;
         this.modelAccess = modelAccess;
@@ -68,6 +81,7 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
         this.retryDelayMillis = retryDelay.toMillis();
         this.disposalListener = java.util.Objects.requireNonNull(disposalListener, "disposalListener");
         this.boundsLoader = java.util.Objects.requireNonNull(boundsLoader, "boundsLoader");
+        this.sourceFinder = java.util.Objects.requireNonNull(sourceFinder, "sourceFinder");
     }
 
     public Optional<ModelLease> acquire(ModelKey key) {
@@ -148,6 +162,17 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
         });
     }
 
+    /**
+     * 清空并销毁当前池内所有已加载模型与待完成任务，促使下一帧按最新全局配置重新初始化物理世界与模型实例。
+     */
+    public void invalidateAll() {
+        boundsByModelName.clear();
+        entries.entrySet().removeIf(entry -> {
+            disposeEntry(entry.getValue());
+            return true;
+        });
+    }
+
     public void forEachLoadedModel(String modelName, java.util.function.Consumer<MmdModelInstance> action) {
         if (modelName == null || action == null) {
             return;
@@ -200,7 +225,7 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
             if (now < entry.retryAfterMillis) {
                 return;
             }
-            ModelSource source = ModelSource.find(key.modelName());
+            ModelSource source = sourceFinder.apply(key.modelName());
             if (source == null) {
                 entry.retryAfterMillis = now + retryDelayMillis;
                 return;

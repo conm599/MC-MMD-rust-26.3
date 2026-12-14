@@ -589,8 +589,8 @@ public final class ModConfigScreen {
     static void saveConfig(ConfigData data) {
         cleanupInvalidMobReplacements(data);
         MmdSkinConfig.save();
-        MmdClientRenderRuntime.current().models().tick();
         applyPhysicsConfig(data);
+        MmdClientRenderRuntime.currentIfInstalled().ifPresent(MmdClientRenderRuntime::reloadAllModels);
     }
 
     static String getMobReplacementValue(ConfigData data, String entityTypeId) {
