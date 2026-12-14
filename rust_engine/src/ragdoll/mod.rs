@@ -22,8 +22,8 @@ use crate::physics::inv_z;
 use crate::skeleton::BoneManager;
 
 use spec::{
-    auto_fit_legs, build_spec, count_dominant_vertices, match_mmd_bones, measure_radii,
-    UNIT_TO_M, BODY_COUNT,
+    auto_fit_legs, build_spec, compute_model_basis_rh, count_dominant_vertices, match_mmd_bones,
+    measure_radii, BODY_COUNT, UNIT_TO_M,
 };
 
 /// 布娃娃参数（JNI RagdollEnable 传入，缺省值 = lab 手感）
@@ -56,6 +56,8 @@ pub struct RagdollParams {
     /// 只用于把"世界量纲"（速度上限、逃逸深度）换算到模型单位；
     /// 碰撞体尺寸用的是模型自身比例（radius_scale），与用户缩放无关。
     pub unit_to_m: f32,
+    /// 随机倒地扰动种子（0 = 关闭随机；>0 = 施加随机倾倒方向与肢体微扰）
+    pub random_seed: u32,
 }
 
 impl Default for RagdollParams {
@@ -73,6 +75,7 @@ impl Default for RagdollParams {
             total_mass_kg: 50.0,
             arm_limit: 0.8,
             unit_to_m: UNIT_TO_M,
+            random_seed: 0,
         }
     }
 }
@@ -379,11 +382,42 @@ impl MmdRagdoll {
             }
         }
 
-        // 9. 初速度
+        // 9. 初速度 + 基于模型真实前方朝向的协同随机倾倒与肢体微扰
+        let (side_rh, front_rh) = compute_model_basis_rh(bones, &matched);
+        let front_lh = Vec3::new(front_rh.x, 0.0, -front_rh.z).normalize_or_zero();
+        let side_lh = Vec3::new(side_rh.x, 0.0, -side_rh.z).normalize_or_zero();
+        let base_vel = if p.random_seed != 0 {
+            let (fall_dir, _) = resolve_corpse_fall_direction(p.random_seed, front_lh, side_lh);
+            let horiz_sq = p.initial_velocity.x * p.initial_velocity.x
+                + p.initial_velocity.z * p.initial_velocity.z;
+            let moderate_limit = 3.5 / p.unit_to_m.max(1e-6);
+            if fall_dir.dot(front_lh) > -0.25 && horiz_sq <= moderate_limit * moderate_limit {
+                // 轻度受击击退不再压倒前扑/侧倒的随机倾覆方向；竖直坠落速度完整保留
+                Vec3::new(
+                    p.initial_velocity.x * 0.25,
+                    p.initial_velocity.y,
+                    p.initial_velocity.z * 0.25,
+                )
+            } else {
+                p.initial_velocity
+            }
+        } else {
+            p.initial_velocity
+        };
         for b in &bodies {
             if let Some(ref body) = b.bullet_body {
-                let v = p.initial_velocity;
+                let (rand_lin, rand_ang) = compute_random_part_impulse(
+                    b.part_index,
+                    p.random_seed,
+                    p.unit_to_m,
+                    front_lh,
+                    side_lh,
+                );
+                let v = base_vel + rand_lin;
                 body.set_linear_velocity(v.x, v.y, v.z);
+                if rand_ang.length_squared() > 0.0 {
+                    body.set_angular_velocity(rand_ang.x, rand_ang.y, rand_ang.z);
+                }
             }
         }
 
@@ -629,6 +663,221 @@ fn map_rh_limits_to_inv_z(ang_lower_rh: Vec3, ang_upper_rh: Vec3) -> (Vec3, Vec3
     (lo, hi)
 }
 
+#[inline]
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+#[inline]
+fn next_unit_signed(state: &mut u64) -> f32 {
+    let bits = (splitmix64_next(state) >> 40) as u32;
+    (bits as f32 / ((1u32 << 24) - 1) as f32) * 2.0 - 1.0
+}
+
+#[inline]
+fn next_unit_01(state: &mut u64) -> f32 {
+    let bits = (splitmix64_next(state) >> 40) as u32;
+    bits as f32 / ((1u32 << 24) - 1) as f32
+}
+
+/// 从种子算出整具尸体的随机水平倾倒方向（Bullet 左手空间）与倾覆角速度强度：
+/// 刻意均衡覆盖 前扑(约38%) / 左右侧倒(约38%) / 后仰(约24%)，避免因人体足底与攻击击退天然偏后仰而永远朝后倒。
+fn resolve_corpse_fall_direction(seed: u32, front_lh: Vec3, side_lh: Vec3) -> (Vec3, f32) {
+    let f = if front_lh.length_squared() > 0.1 {
+        Vec3::new(front_lh.x, 0.0, front_lh.z).normalize()
+    } else {
+        Vec3::new(0.0, 0.0, -1.0)
+    };
+    let s = if side_lh.length_squared() > 0.1 {
+        Vec3::new(side_lh.x, 0.0, side_lh.z).normalize()
+    } else {
+        Vec3::X
+    };
+    let mut rng = (seed as u64) ^ 0xA24B_AED4_963E_E407;
+    let bucket = next_unit_01(&mut rng);
+    let spread = next_unit_signed(&mut rng) * 0.48; // ~±27.5° 偏角
+    let (base_dir, intensity) = if bucket < 0.38 {
+        // 前扑（脸朝下/斜前栽倒）：给予更高倾覆强度越过脚尖前支点
+        (f, 1.15 + next_unit_01(&mut rng) * 0.45)
+    } else if bucket < 0.57 {
+        // 左侧卧
+        (s, 0.95 + next_unit_01(&mut rng) * 0.45)
+    } else if bucket < 0.76 {
+        // 右侧卧
+        (-s, 0.95 + next_unit_01(&mut rng) * 0.45)
+    } else {
+        // 后仰
+        (-f, 0.85 + next_unit_01(&mut rng) * 0.40)
+    };
+    let rot = glam::Quat::from_rotation_y(spread);
+    let dir = (rot * base_dir).normalize_or_zero();
+    (dir, intensity)
+}
+
+/// 根据随机种子为各身体部位生成协同全身倾覆线速度与角速度微扰，避免每次死亡姿势雷同或只往后仰。
+/// `seed == 0` 时返回双零向量（确定性原味物理）。
+fn compute_random_part_impulse(
+    part_index: usize,
+    seed: u32,
+    unit_to_m: f32,
+    front_lh: Vec3,
+    side_lh: Vec3,
+) -> (Vec3, Vec3) {
+    if seed == 0 {
+        return (Vec3::ZERO, Vec3::ZERO);
+    }
+    let safe_scale = if unit_to_m.is_finite() && unit_to_m > 1e-6 {
+        unit_to_m
+    } else {
+        UNIT_TO_M
+    };
+    let m_to_u = 1.0 / safe_scale;
+
+    let (fall_dir, intensity) = resolve_corpse_fall_direction(seed, front_lh, side_lh);
+    // 绕 Y × fall_dir 正转可让直立刚体向 fall_dir 方向翻倒（克服 angular_damping=0.55 与脚底支撑）
+    let topple_axis = Vec3::Y.cross(fall_dir).normalize_or_zero();
+
+    let mut body_rng = (seed as u64) ^ 0x517C_C1B7_2722_0A95;
+    let fall_speed = (1.10 * intensity) * m_to_u;
+    let topple_omega = 5.4 * intensity;
+    let spine_twist = next_unit_signed(&mut body_rng) * 2.6;
+    let is_forward_fall = fall_dir.dot(front_lh) > 0.25;
+
+    let mut part_rng =
+        (seed as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ ((part_index as u64 + 1) * 0x9E37_79B9);
+    let leg_side = if side_lh.length_squared() > 0.1 {
+        Vec3::new(side_lh.x, 0.0, side_lh.z).normalize()
+    } else {
+        Vec3::X
+    };
+
+    let (lin, ang) = match part_index {
+        spec::PELVIS => (
+            fall_dir * (fall_speed * 0.45) + Vec3::Y * (0.35 * intensity * m_to_u),
+            topple_axis * (topple_omega * 0.85)
+                + Vec3::new(
+                    next_unit_signed(&mut part_rng) * 0.8,
+                    spine_twist * 0.85,
+                    next_unit_signed(&mut part_rng) * 0.8,
+                ),
+        ),
+        spec::CHEST | spec::UPPER_CHEST => {
+            let weight = if part_index == spec::CHEST { 1.15 } else { 1.50 };
+            (
+                fall_dir * (fall_speed * weight)
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * 0.28 * m_to_u,
+                        next_unit_01(&mut part_rng) * 0.18 * m_to_u,
+                        next_unit_signed(&mut part_rng) * 0.28 * m_to_u,
+                    ),
+                topple_axis * topple_omega
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * 1.3,
+                        spine_twist,
+                        next_unit_signed(&mut part_rng) * 1.3,
+                    ),
+            )
+        }
+        spec::HEAD => (
+            fall_dir * (fall_speed * 1.40)
+                + Vec3::new(
+                    next_unit_signed(&mut part_rng) * 0.35 * m_to_u,
+                    0.0,
+                    next_unit_signed(&mut part_rng) * 0.35 * m_to_u,
+                ),
+            topple_axis * (topple_omega * 0.90)
+                + Vec3::new(
+                    next_unit_signed(&mut part_rng) * 4.2,
+                    next_unit_signed(&mut part_rng) * 4.0,
+                    next_unit_signed(&mut part_rng) * 4.2,
+                ),
+        ),
+        spec::L_UPPER_ARM
+        | spec::R_UPPER_ARM
+        | spec::L_LOWER_ARM
+        | spec::R_LOWER_ARM
+        | spec::L_HAND
+        | spec::R_HAND => {
+            let is_hand = part_index == spec::L_HAND || part_index == spec::R_HAND;
+            let amp = if is_hand { 0.45 } else { 0.90 };
+            let ang_amp = if is_hand { 4.8 } else { 6.8 };
+            (
+                fall_dir * (fall_speed * 0.95)
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * amp * m_to_u,
+                        next_unit_signed(&mut part_rng) * (amp * 0.45) * m_to_u,
+                        next_unit_signed(&mut part_rng) * amp * m_to_u,
+                    ),
+                topple_axis * (topple_omega * 0.65)
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * ang_amp,
+                        next_unit_signed(&mut part_rng) * ang_amp,
+                        next_unit_signed(&mut part_rng) * ang_amp,
+                    ),
+            )
+        }
+        spec::L_FOOT | spec::R_FOOT => {
+            // 前扑时脚底略微向后打滑离地并同向翻转，避免高摩擦鞋底卡在地板把躯干弹回后仰
+            let slip = if is_forward_fall { -0.55 } else { 0.15 };
+            (
+                fall_dir * (fall_speed * slip)
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * 0.25 * m_to_u,
+                        if is_forward_fall { 0.45 * m_to_u } else { 0.0 },
+                        next_unit_signed(&mut part_rng) * 0.25 * m_to_u,
+                    ),
+                topple_axis * (topple_omega * 0.70)
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * 2.5,
+                        next_unit_signed(&mut part_rng) * 2.0,
+                        next_unit_signed(&mut part_rng) * 2.5,
+                    ),
+            )
+        }
+        spec::L_LOWER_LEG | spec::R_LOWER_LEG => {
+            // 小腿：前扑时配合自然向后屈膝，让膝盖先发软跪倒再扑向地面
+            let knee_flex_omega = if is_forward_fall { 4.2 } else { 0.0 };
+            (
+                fall_dir * (fall_speed * 0.15)
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * 0.40 * m_to_u,
+                        0.0,
+                        next_unit_signed(&mut part_rng) * 0.40 * m_to_u,
+                    ),
+                topple_axis * (topple_omega * 0.55)
+                    + leg_side * knee_flex_omega
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * 3.8,
+                        next_unit_signed(&mut part_rng) * 2.8,
+                        next_unit_signed(&mut part_rng) * 3.8,
+                    ),
+            )
+        }
+        _ => {
+            // 大腿：随骨盆同向翻转，并带不对称屈伸外展角速度
+            (
+                fall_dir * (fall_speed * 0.30)
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * 0.45 * m_to_u,
+                        0.0,
+                        next_unit_signed(&mut part_rng) * 0.45 * m_to_u,
+                    ),
+                topple_axis * (topple_omega * 0.75)
+                    + Vec3::new(
+                        next_unit_signed(&mut part_rng) * 4.2,
+                        next_unit_signed(&mut part_rng) * 3.4,
+                        next_unit_signed(&mut part_rng) * 4.2,
+                    ),
+            )
+        }
+    };
+    (lin, ang)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,5 +894,48 @@ mod tests {
         assert!((b_hi.x - (105.0 * DEG)).abs() < 1e-5);
         assert!(b_lo.y.abs() <= 82.0 * DEG && b_hi.y.abs() <= 82.0 * DEG);
         assert!((b_lo.z - (-40.0 * DEG)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn random_pose_impulses_cover_forward_side_and_backward_falls() {
+        let front_lh = Vec3::new(0.0, 0.0, -1.0);
+        let side_lh = Vec3::X;
+        assert_eq!(
+            compute_random_part_impulse(spec::CHEST, 0, UNIT_TO_M, front_lh, side_lh),
+            (Vec3::ZERO, Vec3::ZERO)
+        );
+
+        let mut forward_count = 0;
+        let mut backward_count = 0;
+        let mut side_count = 0;
+        for seed in 1..=200 {
+            let (lin, _) = compute_random_part_impulse(
+                spec::UPPER_CHEST,
+                seed * 977 + 13,
+                UNIT_TO_M,
+                front_lh,
+                side_lh,
+            );
+            let fwd = lin.dot(front_lh);
+            let sid = lin.dot(side_lh).abs();
+            if fwd > 5.0 {
+                forward_count += 1;
+            } else if fwd < -5.0 {
+                backward_count += 1;
+            }
+            if sid > 5.0 {
+                side_count += 1;
+            }
+        }
+        assert!(forward_count >= 40, "前扑样本过少: {forward_count}");
+        assert!(backward_count >= 20, "后仰样本过少: {backward_count}");
+        assert!(side_count >= 40, "侧倒样本过少: {side_count}");
+
+        let (l_arm_lin, l_arm_ang) =
+            compute_random_part_impulse(spec::L_UPPER_ARM, 424242, UNIT_TO_M, front_lh, side_lh);
+        let (r_arm_lin, r_arm_ang) =
+            compute_random_part_impulse(spec::R_UPPER_ARM, 424242, UNIT_TO_M, front_lh, side_lh);
+        assert!((l_arm_lin - r_arm_lin).length() > 0.5);
+        assert!((l_arm_ang - r_arm_ang).length() > 0.5);
     }
 }

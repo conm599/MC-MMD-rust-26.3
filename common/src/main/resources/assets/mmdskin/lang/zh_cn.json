@@ -333,6 +333,8 @@
   "gui.mmdskin.mod_settings.category.ragdoll": "布娃娃系统",
   "gui.mmdskin.mod_settings.ragdoll_enabled": "启用布娃娃系统",
   "gui.mmdskin.mod_settings.ragdoll_enabled.tooltip": "实体死亡时生成独立的 MMD 尸体模型，由物理布娃娃接管（需要模型已有 MMD 渲染）",
+  "gui.mmdskin.mod_settings.ragdoll_random_pose": "随机倒地姿态",
+  "gui.mmdskin.mod_settings.ragdoll_random_pose.tooltip": "每次死亡启物理时施加自然的随机倾倒方向与肢体角速度微扰，避免每次倒地姿势雷同（默认开启）",
   "gui.mmdskin.mod_settings.ragdoll_keep_mode": "尸体保留模式",
   "gui.mmdskin.mod_settings.ragdoll_keep_mode.tooltip": "NEARBY=玩家在半径内保留 / SECONDS=定时移除 / FOREVER=永久保留（始终受数量上限约束）",
   "gui.mmdskin.mod_settings.ragdoll_keep_mode.nearby": "§e附近§r（半径内保留）",
@@ -380,11 +382,11 @@
   "gui.mmdskin.mod_settings.physics_cloth_leg_collision": "衣物/裙摆防腿穿模",
   "gui.mmdskin.mod_settings.physics_cloth_leg_collision.tooltip": "物理模拟时用腿部胶囊实时抵开穿入腿部的动态裙摆与衣物刚体（默认关闭，会带来额外的物理计算开销）",
   "gui.mmdskin.mod_settings.physics_global_collision": "身体组件全局防穿模",
-  "gui.mmdskin.mod_settings.physics_global_collision.tooltip": "物理模拟时用躯干/骨盆/胸/头/手臂胶囊抵开穿入身体的衣物、裙摆与长发，减少跌落或受风后卡在体内不恢复的问题（默认开启）",
+  "gui.mmdskin.mod_settings.physics_global_collision.tooltip": "物理模拟时用躯干/骨盆/胸/头核心胶囊抵开深陷体内的衣物、裙摆与长发，减少跌落或受风后卡在体内不恢复的问题（默认开启）",
   "gui.mmdskin.mod_settings.physics_idle_stabilize": "静止物理防抖稳定",
   "gui.mmdskin.mod_settings.physics_idle_stabilize.tooltip": "在静止或微幅待机动作下抑制衣物残余微小抖动，并在完全静止后休眠省电（默认开启）",
   "gui.mmdskin.mod_settings.physics_solver_mode": "物理求解器模式",
   "gui.mmdskin.mod_settings.physics_solver_mode.standard": "标准兼容（防穿模优先，默认）",
   "gui.mmdskin.mod_settings.physics_solver_mode.soft": "柔顺消抖（稳态防抖优先）",
-  "gui.mmdskin.mod_settings.physics_solver_mode.tooltip": "选择 Bullet 物理求解器预设：\n• 标准兼容（默认）：保持原生弹簧张力，奔跑抬腿与手臂避让时裙摆不易塌陷穿模；静止待机时部分模型的衣物仍可能有轻微抖动。\n• 柔顺消抖：大幅减弱静止待机时衣服与饰品的细微抖动；但弹簧回弹较软，高速奔跑时裙摆更容易塌陷折角并与腿/手臂产生穿模（完整切换关节参数需重载模型或重进存档）。"
+  "gui.mmdskin.mod_settings.physics_solver_mode.tooltip": "选择 Bullet 物理求解器预设（保存即实时同步关节与世界参数）：\n• 标准兼容（默认）：保持原生弹簧张力，奔跑抬腿与手臂避让时裙摆不易塌陷穿模；静止待机时部分高刚度模型衣物仍可能有轻微抖动。\n• 柔顺消抖：大幅减弱静止待机时衣服与饰品的细微抖动；但弹簧回弹较软，高速奔跑时裙摆更容易塌陷折角。"
 }

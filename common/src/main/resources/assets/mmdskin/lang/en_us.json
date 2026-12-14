@@ -333,6 +333,8 @@
   "gui.mmdskin.mod_settings.category.ragdoll": "Ragdoll System",
   "gui.mmdskin.mod_settings.ragdoll_enabled": "Enable ragdoll system",
   "gui.mmdskin.mod_settings.ragdoll_enabled.tooltip": "Spawns an independent MMD corpse model driven by physics ragdoll on death (requires an MMD-rendered model)",
+  "gui.mmdskin.mod_settings.ragdoll_random_pose": "Randomize fall pose",
+  "gui.mmdskin.mod_settings.ragdoll_random_pose.tooltip": "Applies natural random fall direction and per-limb angular impulses on death so corpses don't collapse identically every time (on by default)",
   "gui.mmdskin.mod_settings.ragdoll_keep_mode": "Corpse keep mode",
   "gui.mmdskin.mod_settings.ragdoll_keep_mode.tooltip": "NEARBY = keep while player is within radius / SECONDS = timed removal / FOREVER = keep forever (still bounded by max corpse count)",
   "gui.mmdskin.mod_settings.ragdoll_keep_mode.nearby": "§eNearby§r",
@@ -380,11 +382,11 @@
   "gui.mmdskin.mod_settings.physics_cloth_leg_collision": "Cloth & skirt leg collision",
   "gui.mmdskin.mod_settings.physics_cloth_leg_collision.tooltip": "Pushes dynamic skirt and cloth rigid bodies outward away from leg capsules during physics simulation to reduce leg clipping (off by default; adds extra physics cost)",
   "gui.mmdskin.mod_settings.physics_global_collision": "Global body anti-clipping",
-  "gui.mmdskin.mod_settings.physics_global_collision.tooltip": "Uses torso, pelvis, chest, head, and arm capsules to keep skirts, cloth, and hair from clipping into or getting stuck inside body parts after falling or wind forces (on by default)",
+  "gui.mmdskin.mod_settings.physics_global_collision.tooltip": "Uses core torso, pelvis, chest, and head capsules to push deeply clipped skirts, cloth, and hair out of body parts after falling or wind forces (on by default)",
   "gui.mmdskin.mod_settings.physics_idle_stabilize": "Idle physics stabilization",
   "gui.mmdskin.mod_settings.physics_idle_stabilize.tooltip": "Suppresses tiny residual cloth jitter when standing still and sleeps settled physics to save CPU (on by default)",
   "gui.mmdskin.mod_settings.physics_solver_mode": "Physics solver mode",
   "gui.mmdskin.mod_settings.physics_solver_mode.standard": "Standard (Anti-clipping, Default)",
   "gui.mmdskin.mod_settings.physics_solver_mode.soft": "Soft & Stable (Anti-jitter)",
-  "gui.mmdskin.mod_settings.physics_solver_mode.tooltip": "Choose between two Bullet solver presets:\n• Standard (Default): Keeps original spring tension so running skirts and arm avoidance resist clipping well, though some high-stiffness models may show slight idle cloth jitter.\n• Soft & Stable: Greatly reduces idle cloth & accessory jitter, but softer springs can let running skirts sag/fold and clip into legs or arms (reloading models applies joint changes fully)."
+  "gui.mmdskin.mod_settings.physics_solver_mode.tooltip": "Choose between two Bullet solver presets (applies live to world & joints):\n• Standard (Default): Keeps original spring tension so running skirts and arm avoidance resist clipping well, though some high-stiffness models may show slight idle cloth jitter.\n• Soft & Stable: Greatly reduces idle cloth & accessory jitter, but softer springs can let running skirts sag/fold during fast runs."
 }

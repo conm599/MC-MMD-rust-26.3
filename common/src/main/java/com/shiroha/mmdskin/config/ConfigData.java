@@ -105,6 +105,7 @@ public class ConfigData {
     public boolean hijackDeathScreen = true;
     public float ragdollDeathAnimSeconds = 0.0f;
     public int ragdollPhysicsKeepSeconds = 60;
+    public boolean ragdollRandomPoseEnabled = true;
 
     public int textureCacheBudgetMB = 256;
     public boolean debugHudEnabled = false;

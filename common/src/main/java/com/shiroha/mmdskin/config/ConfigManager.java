@@ -286,6 +286,10 @@ public final class ConfigManager {
         return provider != null ? provider.getRagdollPhysicsKeepSeconds() : 60;
     }
 
+    public static boolean isRagdollRandomPoseEnabled() {
+        return provider != null ? provider.isRagdollRandomPoseEnabled() : true;
+    }
+
     public interface IConfigProvider extends IRenderConfig, IToonConfig, IPhysicsConfig, IVRConfig, IRagdollConfig {
         String getMobModelReplacement(String entityTypeId);
     }

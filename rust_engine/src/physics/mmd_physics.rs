@@ -19,8 +19,6 @@ use super::mmd_rigid_body::{MmdRigidBodyData, PhysicsMode};
 enum CapsuleKind {
     Torso,
     Head,
-    LeftArm,
-    RightArm,
     Leg,
 }
 
@@ -32,9 +30,10 @@ struct DynamicBodyMeta {
     half_width: f32,
     is_cloth: bool,
     is_head_accessory: bool,
-    is_left_arm_accessory: bool,
-    is_right_arm_accessory: bool,
     rest_outward_pelvis: Vec3,
+    /// 按部位存储静止态下安全碰撞半径上限：[Torso, Head]；
+    /// 若作者原本就让前摆/袖摆/侧披风贴靠在躯干或头部边，避免固定半径在静止时硬顶导致往前推飞或震荡。
+    rest_min_dist: [f32; 2],
 }
 
 /// MMD 物理世界管理器（Bullet3 引擎）
@@ -78,7 +77,6 @@ pub struct MMDPhysics {
     pelvis_bone_idx: Option<usize>,
     pelvis_rest_rot_inv: Mat3,
     torso_bone_indices: [Option<usize>; 5], // [pelvis, spine, chest, neck, head]
-    arm_chains: [Option<(usize, usize, Option<usize>)>; 2],
     leg_chains: [Option<(usize, usize, Option<usize>)>; 2],
     dynamic_body_meta: Vec<DynamicBodyMeta>,
     dynamic_rb_order: Vec<usize>,
@@ -132,7 +130,6 @@ impl MMDPhysics {
             pelvis_bone_idx: None,
             pelvis_rest_rot_inv: Mat3::IDENTITY,
             torso_bone_indices: [None; 5],
-            arm_chains: [None, None],
             leg_chains: [None, None],
             dynamic_body_meta: Vec::new(),
             dynamic_rb_order: Vec::new(),
@@ -277,9 +274,8 @@ impl MMDPhysics {
                     half_width,
                     is_cloth: false,
                     is_head_accessory: false,
-                    is_left_arm_accessory: false,
-                    is_right_arm_accessory: false,
                     rest_outward_pelvis: Vec3::ZERO,
+                    rest_min_dist: [f32::MAX; 2],
                 });
                 self.dynamic_rb_order.push(idx);
             }
@@ -480,6 +476,9 @@ impl MMDPhysics {
         }
         if config.soft_solver_enabled != self.last_soft_solver_enabled {
             Self::apply_solver_mode(&self.world, config.soft_solver_enabled);
+            for joint in &self.joints {
+                joint.apply_solver_mode(config.soft_solver_enabled);
+            }
             self.last_soft_solver_enabled = config.soft_solver_enabled;
             self.idle_settled_frames = 0;
         }
@@ -544,19 +543,25 @@ impl MMDPhysics {
                 }
 
                 if is_low_motion {
-                    // 静止或轻呼吸待机下抑制 6DOF 约束 ERP 残余微抖，较大幅度回落仍保留自然惯性
-                    if lin_sq < 0.025 && ang_sq < 0.02 {
+                    // 静止或轻呼吸待机下抑制 6DOF 约束 ERP 残余微抖，柔顺模式下适度加宽静止死区
+                    let (zero_lin_sq, zero_ang_sq, damp_lin_sq, damp_ang_sq, damp_factor) =
+                        if config.soft_solver_enabled {
+                            (0.045, 0.035, 0.85, 0.65, 0.65)
+                        } else {
+                            (0.025, 0.020, 0.64, 0.49, 0.72)
+                        };
+                    if lin_sq < zero_lin_sq && ang_sq < zero_ang_sq {
                         lin_vel = Vec3::ZERO;
                         ang_vel = Vec3::ZERO;
                         lin_sq = 0.0;
                         ang_sq = 0.0;
                         body.set_linear_velocity(0.0, 0.0, 0.0);
                         body.set_angular_velocity(0.0, 0.0, 0.0);
-                    } else if lin_sq < 0.64 && ang_sq < 0.49 {
-                        lin_vel *= 0.72;
-                        ang_vel *= 0.72;
-                        lin_sq *= 0.72 * 0.72;
-                        ang_sq *= 0.72 * 0.72;
+                    } else if lin_sq < damp_lin_sq && ang_sq < damp_ang_sq {
+                        lin_vel *= damp_factor;
+                        ang_vel *= damp_factor;
+                        lin_sq *= damp_factor * damp_factor;
+                        ang_sq *= damp_factor * damp_factor;
                         body.set_linear_velocity(lin_vel.x, lin_vel.y, lin_vel.z);
                         body.set_angular_velocity(ang_vel.x, ang_vel.y, ang_vel.z);
                     }
@@ -806,16 +811,17 @@ impl MMDPhysics {
         }
 
         if config.global_collision_enabled {
-            // 躯干/骨盆/胸/颈分段胶囊
-            let torso_radii = [0.92 * body_scale, 0.88 * body_scale, 0.60 * body_scale];
-            let chain_bones: Vec<usize> = self
-                .torso_bone_indices
-                .iter()
-                .take(4)
-                .flatten()
-                .copied()
-                .collect();
-            for pair in chain_bones.windows(2).take(3) {
+            // 躯干/骨盆/胸/颈分段胶囊（收紧半径贴合真实躯干轮廓，避免在腹前制造隐形外推气球）
+            let torso_radii = [0.56 * body_scale, 0.62 * body_scale, 0.48 * body_scale];
+            let mut chain_bones = [0usize; 4];
+            let mut chain_len = 0usize;
+            for idx_opt in self.torso_bone_indices.iter().take(4) {
+                if let Some(idx) = *idx_opt {
+                    chain_bones[chain_len] = idx;
+                    chain_len += 1;
+                }
+            }
+            for pair in chain_bones[..chain_len].windows(2).take(3) {
                 if cap_count >= capsules.len() {
                     break;
                 }
@@ -849,46 +855,10 @@ impl MMDPhysics {
                         capsules[cap_count] = Some((
                             Vec3::new(head_rh.x, head_rh.y, -head_rh.z),
                             Vec3::new(top_rh.x, top_rh.y, -top_rh.z),
-                            0.85 * body_scale,
+                            0.78 * body_scale,
                             CapsuleKind::Head,
                         ));
                         cap_count += 1;
-                    }
-                }
-            }
-
-            // 双臂胶囊
-            for (arm_side, chain) in self.arm_chains.iter().enumerate() {
-                let Some((upper, elbow, wrist_opt)) = *chain else {
-                    continue;
-                };
-                let kind = if arm_side == 0 {
-                    CapsuleKind::LeftArm
-                } else {
-                    CapsuleKind::RightArm
-                };
-                if let (Some(m_u), Some(m_e)) =
-                    (bone_transforms.get(upper), bone_transforms.get(elbow))
-                {
-                    if m_u.is_finite() && m_e.is_finite() && cap_count < capsules.len() {
-                        let u_rh = m_u.w_axis.truncate();
-                        let e_rh = m_e.w_axis.truncate();
-                        let u_lh = Vec3::new(u_rh.x, u_rh.y, -u_rh.z);
-                        let e_lh = Vec3::new(e_rh.x, e_rh.y, -e_rh.z);
-                        capsules[cap_count] = Some((u_lh, e_lh, 0.42 * body_scale, kind));
-                        cap_count += 1;
-
-                        if let Some(wrist) = wrist_opt {
-                            if let Some(m_w) = bone_transforms.get(wrist) {
-                                if m_w.is_finite() && cap_count < capsules.len() {
-                                    let w_rh = m_w.w_axis.truncate();
-                                    let w_lh = Vec3::new(w_rh.x, w_rh.y, -w_rh.z);
-                                    capsules[cap_count] =
-                                        Some((e_lh, w_lh, 0.34 * body_scale, kind));
-                                    cap_count += 1;
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -912,7 +882,7 @@ impl MMDPhysics {
                 let knee_lh = Vec3::new(knee_rh.x, knee_rh.y, -knee_rh.z);
                 if cap_count < capsules.len() {
                     capsules[cap_count] =
-                        Some((hip_lh, knee_lh, 0.88 * leg_scale, CapsuleKind::Leg));
+                        Some((hip_lh, knee_lh, 0.82 * leg_scale, CapsuleKind::Leg));
                     cap_count += 1;
                 }
 
@@ -922,7 +892,7 @@ impl MMDPhysics {
                             let ankle_rh = ankle_mat.w_axis.truncate();
                             let ankle_lh = Vec3::new(ankle_rh.x, ankle_rh.y, -ankle_rh.z);
                             capsules[cap_count] =
-                                Some((knee_lh, ankle_lh, 0.66 * leg_scale, CapsuleKind::Leg));
+                                Some((knee_lh, ankle_lh, 0.62 * leg_scale, CapsuleKind::Leg));
                             cap_count += 1;
                         }
                     }
@@ -942,8 +912,9 @@ impl MMDPhysics {
             .map(|m| Mat3::from_mat4(super::inv_z(*m)) * self.pelvis_rest_rot_inv)
             .unwrap_or(Mat3::IDENTITY);
 
-        // 4 轮拓扑前向投影：实时把父级旋转后移位传给子级枢纽，强力压制跑步时的约束回弹
-        for pass in 0..4 {
+        // 多轮拓扑前向投影：无穿模首轮即提前退出，避免无谓循环；推开时同步更新子骨骼枢纽
+        for pass in 0..3 {
+            let mut pass_pushed = false;
             for meta in &self.dynamic_body_meta {
                 if !config.global_collision_enabled && !meta.is_cloth {
                     continue;
@@ -1003,19 +974,29 @@ impl MMDPhysics {
                     let mut cur = pt;
                     for cap in capsules.iter().take(cap_count).flatten() {
                         let (a, b, cap_r, kind) = *cap;
-                        match kind {
-                            CapsuleKind::Head if meta.is_head_accessory => continue,
-                            CapsuleKind::LeftArm if meta.is_left_arm_accessory => continue,
-                            CapsuleKind::RightArm if meta.is_right_arm_accessory => continue,
-                            CapsuleKind::Leg if !(config.cloth_leg_collision_enabled && meta.is_cloth) => {
-                                continue
+                        let default_min_dist = cap_r + meta.radius * 0.58;
+                        let min_dist = match kind {
+                            CapsuleKind::Head => {
+                                if meta.is_head_accessory || !config.global_collision_enabled {
+                                    continue;
+                                }
+                                default_min_dist.min(meta.rest_min_dist[1])
                             }
-                            CapsuleKind::Torso | CapsuleKind::Head | CapsuleKind::LeftArm | CapsuleKind::RightArm
-                                if !config.global_collision_enabled =>
-                            {
-                                continue
+                            CapsuleKind::Torso => {
+                                if !config.global_collision_enabled {
+                                    continue;
+                                }
+                                default_min_dist.min(meta.rest_min_dist[0])
                             }
-                            _ => {}
+                            CapsuleKind::Leg => {
+                                if !(config.cloth_leg_collision_enabled && meta.is_cloth) {
+                                    continue;
+                                }
+                                default_min_dist
+                            }
+                        };
+                        if min_dist <= 1e-4 {
+                            continue;
                         }
 
                         let ab = b - a;
@@ -1027,14 +1008,12 @@ impl MMDPhysics {
                         let closest = a + ab * t;
                         let diff = cur - closest;
                         let dist_sq = diff.length_squared();
-                        let min_dist = cap_r + meta.radius * 0.58;
 
-                        // 防穿面翻转检测：如果裙摆已经穿过了腿/躯干中心线到错误一侧，直接推回外侧基准方向！
+                        // 仅在腿部胶囊且深度穿过腿心到对侧时直接推回外侧；
+                        // 躯干不做跨中心线瞬移推飞，避免待机前倾时误把前裙摆/衣襟顶翘起来。
                         let flipped_side = meta.is_cloth
-                            && matches!(kind, CapsuleKind::Leg | CapsuleKind::Torso)
-                            && expected_outward_lh.length_squared() > 0.25
-                            && diff.dot(expected_outward_lh) < -0.05
-                            && dist_sq < (min_dist * 1.45) * (min_dist * 1.45);
+                            && kind == CapsuleKind::Leg
+                            && should_flip_skirt_outward(diff, expected_outward_lh, dist_sq, min_dist);
 
                         if flipped_side {
                             let target = closest + expected_outward_lh * min_dist;
@@ -1075,12 +1054,22 @@ impl MMDPhysics {
                 let pushed_pos = orig_pos + best_delta;
                 if best_penetration > 0.0 && pushed_pos.is_finite() {
                     self.last_collision_pushed = true;
+                    pass_pushed = true;
+                    let lever_min = (0.35 * meta.half_len).max(0.28);
+                    let lever_min_sq = lever_min * lever_min;
                     if let Some(pivot) = bone_pivot_lh {
                         let v0 = best_pt - pivot;
                         let v1 = (best_pt + best_delta) - pivot;
-                        if v0.length_squared() > 1e-4 && v1.length_squared() > 1e-4 {
-                            let rot_delta =
+                        if v0.length_squared() > lever_min_sq && v1.length_squared() > lever_min_sq {
+                            let raw_rot =
                                 Quat::from_rotation_arc(v0.normalize(), v1.normalize());
+                            let (axis, angle) = raw_rot.to_axis_angle();
+                            let clamped_angle = angle.min(0.35);
+                            let rot_delta = if axis.is_finite() && clamped_angle > 1e-5 {
+                                Quat::from_axis_angle(axis, clamped_angle)
+                            } else {
+                                Quat::IDENTITY
+                            };
                             let (_, r, _) = rb_mat.to_scale_rotation_translation();
                             if r.length_squared() > 1e-6 {
                                 let new_rot = (rot_delta * r.normalize()).normalize();
@@ -1136,6 +1125,9 @@ impl MMDPhysics {
                     }
                 }
             }
+            if !pass_pushed {
+                break;
+            }
         }
 
         self.update_idle_settled_counter(config);
@@ -1157,7 +1149,7 @@ impl MMDPhysics {
 
     fn initialize_collision_metadata(
         &mut self,
-        bone_transforms: &[Mat4],
+        _bone_transforms: &[Mat4],
         bone_manager: &crate::skeleton::BoneManager,
     ) {
         self.body_collision_initialized = true;
@@ -1171,10 +1163,11 @@ impl MMDPhysics {
         self.pelvis_bone_idx = pelvis_idx;
         self.torso_bone_indices = [pelvis_idx, spine_idx, chest_idx, neck_idx, head_idx];
 
+        // 严格使用绑定静息全局矩阵（而非动画首帧姿态），避免角色首次进入即前倾/转身时锁死歪斜基准
         let pelvis_rest_mat_lh = pelvis_idx
-            .and_then(|idx| bone_transforms.get(idx))
-            .filter(|m| m.is_finite())
-            .map(|m| super::inv_z(*m))
+            .and_then(|idx| bone_manager.get_bone(idx))
+            .filter(|b| b.bind_global.is_finite())
+            .map(|b| super::inv_z(b.bind_global))
             .unwrap_or(Mat4::IDENTITY);
         let pelvis_rest_inv = if pelvis_rest_mat_lh.determinant().abs() > 1e-6 {
             pelvis_rest_mat_lh.inverse()
@@ -1183,18 +1176,6 @@ impl MMDPhysics {
         };
         self.pelvis_rest_rot_inv = Mat3::from_mat4(pelvis_rest_mat_lh).transpose();
 
-        self.arm_chains[0] = find_leg_chain(
-            bone_manager,
-            &["左腕", "leftUpperArm", "LeftUpperArm"],
-            &["左ひじ", "leftLowerArm", "LeftLowerArm"],
-            &["左手首", "leftHand", "LeftHand"],
-        );
-        self.arm_chains[1] = find_leg_chain(
-            bone_manager,
-            &["右腕", "rightUpperArm", "RightUpperArm"],
-            &["右ひじ", "rightLowerArm", "RightLowerArm"],
-            &["右手首", "rightHand", "RightHand"],
-        );
         self.leg_chains[0] = find_leg_chain(
             bone_manager,
             &["左足", "leftUpperLeg", "LeftUpperLeg"],
@@ -1212,13 +1193,20 @@ impl MMDPhysics {
         if let Some(idx) = head_idx {
             head_descendants.extend(bone_manager.collect_descendants(idx));
         }
-        let mut left_arm_descendants = HashSet::new();
-        if let Some(idx) = find_any_bone(bone_manager, &["左肩", "左腕", "leftShoulder", "leftUpperArm"]) {
-            left_arm_descendants.extend(bone_manager.collect_descendants(idx));
-        }
-        let mut right_arm_descendants = HashSet::new();
-        if let Some(idx) = find_any_bone(bone_manager, &["右肩", "右腕", "rightShoulder", "rightUpperArm"]) {
-            right_arm_descendants.extend(bone_manager.collect_descendants(idx));
+        let mut arm_descendants = HashSet::new();
+        for arm_name in [
+            "左肩",
+            "左腕",
+            "右肩",
+            "右腕",
+            "leftShoulder",
+            "leftUpperArm",
+            "rightShoulder",
+            "rightUpperArm",
+        ] {
+            if let Some(idx) = bone_manager.find_bone_by_name(arm_name) {
+                arm_descendants.extend(bone_manager.collect_descendants(idx));
+            }
         }
         let mut lower_body_descendants = HashSet::new();
         for root_name in ["下半身", "腰", "hips", "Hips", "pelvis"] {
@@ -1228,11 +1216,56 @@ impl MMDPhysics {
         }
         let mut leg_and_excluded_bones = HashSet::new();
         leg_and_excluded_bones.extend(&head_descendants);
-        leg_and_excluded_bones.extend(&left_arm_descendants);
-        leg_and_excluded_bones.extend(&right_arm_descendants);
+        leg_and_excluded_bones.extend(&arm_descendants);
         for excl_name in ["左足", "右足", "leftUpperLeg", "rightUpperLeg"] {
             if let Some(idx) = bone_manager.find_bone_by_name(excl_name) {
                 leg_and_excluded_bones.extend(bone_manager.collect_descendants(idx));
+            }
+        }
+
+        // 先按模型真实静止绑定位置算出身体躯干/头静止胶囊，标定每个刚体的静止安全裕量上限；
+        // 使用与运行期完全相同的半径和采样点（含宽边左右翼点），保证静止时零误推。
+        let mut rest_capsules: [Option<(Vec3, Vec3, f32, usize)>; 5] = [None; 5];
+        let mut rest_cap_count = 0usize;
+        let rest_bone_lh = |idx: usize| -> Option<Vec3> {
+            bone_manager.get_bone(idx).map(|b| {
+                let p = b.initial_position;
+                Vec3::new(p.x, p.y, -p.z)
+            })
+        };
+        let mut rest_scale = 1.0_f32;
+        if let (Some(p_lh), Some(h_lh)) = (
+            pelvis_idx.and_then(&rest_bone_lh),
+            head_idx.and_then(&rest_bone_lh),
+        ) {
+            let h = (h_lh - p_lh).length();
+            if h > 0.5 {
+                rest_scale = (h / 7.2).clamp(0.45, 2.0);
+            }
+        }
+        let torso_rest_radii = [0.56 * rest_scale, 0.62 * rest_scale, 0.48 * rest_scale];
+        let mut rest_torso_chain = [0usize; 4];
+        let mut rest_torso_len = 0usize;
+        for idx_opt in self.torso_bone_indices.iter().take(4) {
+            if let Some(idx) = *idx_opt {
+                rest_torso_chain[rest_torso_len] = idx;
+                rest_torso_len += 1;
+            }
+        }
+        for pair in rest_torso_chain[..rest_torso_len].windows(2).take(3) {
+            if let (Some(a), Some(b)) = (rest_bone_lh(pair[0]), rest_bone_lh(pair[1])) {
+                if (b - a).length_squared() > 0.04 && rest_cap_count < rest_capsules.len() {
+                    let r = torso_rest_radii[rest_cap_count.min(torso_rest_radii.len() - 1)];
+                    rest_capsules[rest_cap_count] = Some((a, b, r, 0));
+                    rest_cap_count += 1;
+                }
+            }
+        }
+        if let Some(h_lh) = head_idx.and_then(&rest_bone_lh) {
+            if rest_cap_count < rest_capsules.len() {
+                rest_capsules[rest_cap_count] =
+                    Some((h_lh, h_lh + Vec3::Y * (1.25 * rest_scale), 0.78 * rest_scale, 1));
+                rest_cap_count += 1;
             }
         }
 
@@ -1253,8 +1286,6 @@ impl MMDPhysics {
             meta.is_head_accessory = b_idx_opt.is_some_and(|bi| head_descendants.contains(&bi))
                 || is_head_or_hair_name(&rb.name)
                 || is_head_or_hair_name(bone_name);
-            meta.is_left_arm_accessory = b_idx_opt.is_some_and(|bi| left_arm_descendants.contains(&bi));
-            meta.is_right_arm_accessory = b_idx_opt.is_some_and(|bi| right_arm_descendants.contains(&bi));
 
             let is_non_cloth = is_hair_or_non_cloth_name(&rb.name)
                 || (!bone_name.is_empty() && is_hair_or_non_cloth_name(bone_name))
@@ -1270,13 +1301,55 @@ impl MMDPhysics {
                 b_idx_opt.is_some_and(|bi| lower_body_descendants.contains(&bi))
             };
 
-            let rel_pos = pelvis_rest_inv.transform_point3(rb.initial_transform.w_axis.truncate());
+            let init_pos_lh = rb.initial_transform.w_axis.truncate();
+            let rel_pos = pelvis_rest_inv.transform_point3(init_pos_lh);
             let horiz = Vec3::new(rel_pos.x, 0.0, rel_pos.z);
             meta.rest_outward_pelvis = if horiz.length_squared() > 0.02 {
                 horiz.normalize()
             } else {
                 Vec3::ZERO
             };
+
+            // 测量该刚体在作者原始静止姿态下（含左右宽边翼点）与躯干/头胶囊的最小距离，防止静止互殴或顶出前摆
+            let down_axis = -rb.initial_transform.y_axis.truncate().normalize_or_zero();
+            let side_axis = rb.initial_transform.x_axis.truncate().normalize_or_zero();
+            let mut rest_pts = [Vec3::ZERO; 6];
+            rest_pts[0] = init_pos_lh;
+            rest_pts[1] = init_pos_lh + down_axis * (0.35 * meta.half_len);
+            rest_pts[2] = init_pos_lh + down_axis * (0.70 * meta.half_len);
+            rest_pts[3] = init_pos_lh + down_axis * meta.half_len;
+            let mut rest_pt_count = 4usize;
+            if meta.is_cloth && meta.half_width > 0.22 && side_axis.length_squared() > 0.5 {
+                let mid_pt = init_pos_lh + down_axis * (0.65 * meta.half_len);
+                rest_pts[4] = mid_pt + side_axis * (0.42 * meta.half_width);
+                rest_pts[5] = mid_pt - side_axis * (0.42 * meta.half_width);
+                rest_pt_count = 6;
+            }
+            let mut min_dists = [f32::MAX; 2];
+            let mut min_cap_r = [0.0f32; 2];
+            for cap in rest_capsules.iter().take(rest_cap_count).flatten() {
+                let (a, b, cap_r, kind_idx) = *cap;
+                let ab = b - a;
+                let ab_len_sq = ab.length_squared();
+                if ab_len_sq < 1e-6 {
+                    continue;
+                }
+                for &pt in rest_pts.iter().take(rest_pt_count) {
+                    let t = ((pt - a).dot(ab) / ab_len_sq).clamp(0.0, 1.0);
+                    let d = pt.distance(a + ab * t);
+                    if d < min_dists[kind_idx] {
+                        min_dists[kind_idx] = d;
+                        min_cap_r[kind_idx] = cap_r;
+                    }
+                }
+            }
+            for kind_idx in 0..2 {
+                meta.rest_min_dist[kind_idx] = compute_rest_clearance_limit(
+                    min_dists[kind_idx],
+                    min_cap_r[kind_idx],
+                    meta.radius,
+                );
+            }
         }
 
         let rigid_bodies = &self.rigid_bodies;
@@ -1410,6 +1483,34 @@ fn is_head_or_hair_name(name: &str) -> bool {
         || lower.contains("あほ毛")
 }
 
+#[inline]
+fn should_flip_skirt_outward(
+    diff: Vec3,
+    expected_outward_lh: Vec3,
+    dist_sq: f32,
+    min_dist: f32,
+) -> bool {
+    expected_outward_lh.length_squared() > 0.25
+        && diff.dot(expected_outward_lh) < -0.12
+        && dist_sq < (min_dist * 1.35) * (min_dist * 1.35)
+}
+
+#[inline]
+fn compute_rest_clearance_limit(rest_dist: f32, cap_r: f32, body_radius: f32) -> f32 {
+    if !rest_dist.is_finite() || rest_dist >= f32::MAX * 0.5 {
+        return f32::MAX;
+    }
+    let default_min = cap_r + body_radius * 0.58;
+    if rest_dist >= default_min {
+        default_min
+    } else if rest_dist <= cap_r * 0.78 {
+        // 静止态原本就贴绕在骨骼表面内的部件（如贴身衣襟/前裙顶/肩带），完全跳过该胶囊防抖互殴
+        0.0
+    } else {
+        (rest_dist * 0.85).max(0.0)
+    }
+}
+
 fn find_leg_chain(
     bone_manager: &crate::skeleton::BoneManager,
     hip_names: &[&str],
@@ -1523,5 +1624,27 @@ mod tests {
         let swing = Mat4::from_rotation_x(0.15);
         assert!(is_micro_delta(&a, &tiny));
         assert!(!is_micro_delta(&a, &swing));
+    }
+
+    #[test]
+    fn rest_clearance_limit_prevents_rest_pose_arm_cloth_fighting() {
+        // 静止本身就在胶囊表面内侧的袖摆/前襟/肩带 → 禁用该碰撞对（返回 0.0）
+        assert_eq!(compute_rest_clearance_limit(0.28, 0.40, 0.30), 0.0);
+        // 静止贴靠在边缘（比 default_min 近但未穿进中心）→ 上限缩到 rest_dist * 0.85，静止时不推、深穿才推
+        let lim = compute_rest_clearance_limit(0.45, 0.40, 0.30);
+        assert!((lim - 0.45 * 0.85).abs() < 1e-5);
+        // 静止完全在外侧的裙摆/披风 → 保持完整 default_min
+        let full = compute_rest_clearance_limit(1.20, 0.40, 0.30);
+        assert!((full - (0.40 + 0.30 * 0.58)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn flip_helper_ignores_small_idle_offset_and_catches_deep_leg_inversion() {
+        let outward = Vec3::new(0.0, 0.0, -1.0);
+        let tiny_tilt = Vec3::new(0.0, 0.0, 0.08);
+        assert!(!should_flip_skirt_outward(tiny_tilt, outward, 0.0064, 0.8));
+
+        let inverted = Vec3::new(0.0, 0.0, 0.35);
+        assert!(should_flip_skirt_outward(inverted, outward, 0.1225, 0.8));
     }
 }
