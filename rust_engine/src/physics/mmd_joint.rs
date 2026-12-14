@@ -145,9 +145,11 @@ impl MmdJointData {
         }
     }
 
-    /// 按当前真实物理步长、迭代次数与用户自定义的蓬松度基准偏移归一化 Bullet 6DOF 弹簧阻尼，
-    /// 保持 `velFactor = fps * m_springDamping / numIterations` 锁定在 `(60 + baseline_offset)` 基准，
-    /// 既消除 30 / 60 / 120 FPS 随帧率漂移，又允许玩家微调偏垂（负）或更蓬松（正）。
+    /// 按当前真实物理步长、迭代次数与用户自定义的蓬松度基准偏移归一化 Bullet 6DOF 限位 ERP 与弹簧阻尼：
+    /// 1. Bullet `btGeneric6DofConstraint` 的限位恢复速率 `k = fps * m_stopERP`，归一化后锁定在
+    ///    `(60 + baseline_offset)` 基准，覆盖占绝大多数 `rotation_spring == 0` 的裙摆/衣袖关节；
+    /// 2. 同时归一化 `m_springDamping`，使 `velFactor = fps * m_springDamping / numIterations`
+    ///    对带弹簧的关节同样与帧率无关。
     pub fn apply_step_damping(
         &self,
         soft_solver: bool,
@@ -158,6 +160,7 @@ impl MmdJointData {
         let Some(ref c) = self.constraint else {
             return;
         };
+        let normalized_erp = compute_normalized_stop_erp(effective_fps, baseline_offset);
         let normalized_damping = compute_normalized_step_damping(
             soft_solver,
             effective_fps,
@@ -165,9 +168,20 @@ impl MmdJointData {
             baseline_offset,
         );
         for axis in 0..6 {
+            c.set_param(BT_CONSTRAINT_STOP_ERP, normalized_erp, axis);
             c.set_damping(axis, normalized_damping);
         }
     }
+}
+
+pub(crate) fn compute_normalized_stop_erp(effective_fps: f32, baseline_offset: f32) -> f32 {
+    let safe_offset = if baseline_offset.is_finite() {
+        baseline_offset.clamp(-45.0, 60.0)
+    } else {
+        0.0
+    };
+    let safe_fps = effective_fps.clamp(15.0, 240.0);
+    (0.475_f32 * (60.0_f32 + safe_offset) / safe_fps).clamp(0.04, 0.98)
 }
 
 pub(crate) fn compute_normalized_step_damping(
@@ -190,7 +204,7 @@ pub(crate) fn compute_normalized_step_damping(
 
 #[cfg(test)]
 mod tests {
-    use super::compute_normalized_step_damping;
+    use super::{compute_normalized_step_damping, compute_normalized_stop_erp};
 
     #[test]
     fn baseline_offset_scales_spring_stiffness_consistently_across_fps() {
@@ -206,5 +220,14 @@ mod tests {
         let vf_120 = 120.0 * compute_normalized_step_damping(false, 120.0, 10, -30.0) / 10.0;
         assert!((vf_30 - 3.0).abs() < 1e-4);
         assert!((vf_120 - 3.0).abs() < 1e-4);
+
+        // STOP_ERP 同步覆盖无弹簧限位关节：30 / 60 / 120 FPS 下等效恢复速率 k = fps * stop_erp 保持恒定
+        let k_30 = 30.0 * compute_normalized_stop_erp(30.0, -30.0);
+        let k_60 = 60.0 * compute_normalized_stop_erp(60.0, -30.0);
+        let k_120 = 120.0 * compute_normalized_stop_erp(120.0, -30.0);
+        assert!((k_30 - k_60).abs() < 1e-4);
+        assert!((k_60 - k_120).abs() < 1e-4);
+        assert!(compute_normalized_stop_erp(60.0, -45.0) < compute_normalized_stop_erp(60.0, 0.0));
+        assert!(compute_normalized_stop_erp(60.0, 60.0) > compute_normalized_stop_erp(60.0, 0.0));
     }
 }
