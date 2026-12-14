@@ -20,7 +20,7 @@ package com.shiroha.mmdskin.bridge.runtime;
  *   <li>[12] 总质量 kg（0 → 50）</li>
  *   <li>[13] 手臂关节限位乘数（0 → 0.8）</li>
  *   <li>[14] 世界米 → 模型单位换算 {@code unitToMeter}（= 0.09 × 用户模型缩放；速度换算用）</li>
- *   <li>[15] 保留</li>
+ *   <li>[15] 随机倒地扰动种子（0 = 关闭随机；&gt;0 = 开启随机，传入正整数种子）</li>
  * </ul>
  */
 public interface NativeRagdollPort {

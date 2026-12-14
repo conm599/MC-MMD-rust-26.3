@@ -61,4 +61,9 @@ public interface IRagdollConfig {
     default int getRagdollPhysicsKeepSeconds() {
         return 60;
     }
+
+    /** 死亡启物理时施加随机倒地倾向与肢体微扰（默认开启）。 */
+    default boolean isRagdollRandomPoseEnabled() {
+        return true;
+    }
 }

@@ -536,6 +536,15 @@ public final class ModConfigScreen {
                 .setSaveConsumer(value -> data.ragdollEnabled = value)
                 .build());
 
+        category.addEntry(entryBuilder
+                .startBooleanToggle(
+                        Component.translatable("gui.mmdskin.mod_settings.ragdoll_random_pose"),
+                        data.ragdollRandomPoseEnabled)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_random_pose.tooltip"))
+                .setSaveConsumer(value -> data.ragdollRandomPoseEnabled = value)
+                .build());
+
         // 这项 Cloth Config 版本没有下拉控件：保留模式用 int 滑条 0-2 映射三种模式
         category.addEntry(entryBuilder
                 .startIntSlider(

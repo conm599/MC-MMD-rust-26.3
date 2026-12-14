@@ -183,10 +183,10 @@ pub const SPH_LIMITS_DEG: [(f32, f32, f32, f32); BODY_COUNT] = [
     (58.0, 58.0, 58.0, 20.0),    // rHand
     (58.0, 105.0, 28.0, 40.0),  // lUpperLeg（swing Y 收紧至 58° 避开 Bullet XYZ ±90° 万向锁）
     (0.0, 0.0, 0.0, 0.0),        // lLowerLeg（铰链）
-    (22.0, 18.0, 20.0, 9.0),     // lFoot
+    (26.0, 34.0, 48.0, 14.0),    // lFoot（放宽跖屈/背屈，防止站姿前扑被硬脚踝锁死并弹回后仰）
     (58.0, 105.0, 28.0, 40.0),  // rUpperLeg
     (0.0, 0.0, 0.0, 0.0),        // rLowerLeg（铰链）
-    (22.0, 18.0, 20.0, 9.0),     // rFoot
+    (26.0, 34.0, 48.0, 14.0),    // rFoot
 ];
 
 /// 铰链限位（度，[屈曲负向超出, 屈曲正向最大]），下标与 BODY_PARTS 一致
@@ -393,27 +393,11 @@ pub struct BodySpec {
     pub joint_spec: Option<JointSpec>,
 }
 
-/// 从匹配结果构建 16 段规格（全部模型单位）
-///
-/// `radius_scale` = 模型身高 / 1.7m 的比例（lab 参数按 1.7m 标定）
-/// `measured_radii_m` = measureRadii 的实测结果（米制，优先使用）
-/// `arm_limit_scale` = 手臂关节限位乘数（lab 默认 0.8）
-pub fn build_spec(
-    bones: &BoneManager,
-    matched: &BoneMatch,
-    radius_scale: f32,
-    measured_radii_m: &[f32; BODY_COUNT],
-    arm_limit_scale: f32,
-) -> Vec<Option<BodySpec>> {
-    const DEG: f32 = std::f32::consts::PI / 180.0;
-
-    // 槽位骨骼的绑定姿态位置/旋转（右手模型空间）
+/// 计算模型右手空间中的基准水平方向 `(side, front)`，供构建规格与倒地倾覆轴对齐复用。
+pub fn compute_model_basis_rh(bones: &BoneManager, matched: &BoneMatch) -> (Vec3, Vec3) {
     let slot_pos = |s: usize| -> Option<Vec3> {
         matched.slots[s].and_then(|i| bones.get_bone(i)).map(|b| b.initial_position)
     };
-    let slot_bone = |s: usize| -> Option<usize> { matched.slots[s] };
-
-    // 身体基准方向（lab 的 basis()）：side=左右轴, front=面朝方向, up=(0,1,0)
     let up = Vec3::Y;
     let side = match (slot_pos(slot::L_UPPER_ARM), slot_pos(slot::R_UPPER_ARM)) {
         (Some(l), Some(r)) => {
@@ -440,6 +424,31 @@ pub fn build_spec(
             front = c.normalize();
         }
     }
+    (side, front)
+}
+
+/// 从匹配结果构建 16 段规格（全部模型单位）
+///
+/// `radius_scale` = 模型身高 / 1.7m 的比例（lab 参数按 1.7m 标定）
+/// `measured_radii_m` = measureRadii 的实测结果（米制，优先使用）
+/// `arm_limit_scale` = 手臂关节限位乘数（lab 默认 0.8）
+pub fn build_spec(
+    bones: &BoneManager,
+    matched: &BoneMatch,
+    radius_scale: f32,
+    measured_radii_m: &[f32; BODY_COUNT],
+    arm_limit_scale: f32,
+) -> Vec<Option<BodySpec>> {
+    const DEG: f32 = std::f32::consts::PI / 180.0;
+
+    // 槽位骨骼的绑定姿态位置/旋转（右手模型空间）
+    let slot_pos = |s: usize| -> Option<Vec3> {
+        matched.slots[s].and_then(|i| bones.get_bone(i)).map(|b| b.initial_position)
+    };
+    let slot_bone = |s: usize| -> Option<usize> { matched.slots[s] };
+
+    // 身体基准方向（lab 的 basis()）：side=左右轴, front=面朝方向, up=(0,1,0)
+    let (side, front) = compute_model_basis_rh(bones, matched);
 
     let mut out: Vec<Option<BodySpec>> = Vec::with_capacity(BODY_COUNT);
 

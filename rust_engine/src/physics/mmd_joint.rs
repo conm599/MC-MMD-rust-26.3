@@ -19,6 +19,8 @@ pub struct MmdJointData {
     pub rigid_body_a_index: i32,
     /// 刚体 B 索引
     pub rigid_body_b_index: i32,
+    /// 旋转弹簧刚度（切换求解器模式时用于判定是否启用旋转弹簧）
+    pub rotation_spring: [f32; 3],
     /// Bullet3 约束
     pub constraint: Option<BulletConstraint>,
 }
@@ -74,18 +76,7 @@ impl MmdJointData {
         // 创建 Bullet3 6DOF 弹簧约束
         let constraint = BulletConstraint::new_6dof_spring(rb_a, rb_b, frame_a, frame_b, true);
 
-        // 配置约束参数（仅在创建成功时）
         if let Some(ref c) = constraint {
-            if soft_solver {
-                c.use_frame_offset(true);
-            }
-            for axis in 0..6 {
-                c.set_param(BT_CONSTRAINT_STOP_ERP, 0.475, axis);
-                if soft_solver {
-                    c.set_param(BT_CONSTRAINT_STOP_CFM, 0.005, axis);
-                }
-            }
-
             c.set_linear_lower_limit(
                 pmx_joint.position_min[0],
                 pmx_joint.position_min[1],
@@ -116,27 +107,41 @@ impl MmdJointData {
                     c.enable_spring(i as i32, false);
                 }
             }
-
-            for i in 0..3 {
-                let stiffness = pmx_joint.rotation_spring[i];
-                if !soft_solver || stiffness.abs() > 1e-6 {
-                    c.set_stiffness(i as i32 + 3, stiffness);
-                    c.enable_spring(i as i32 + 3, true);
-                } else {
-                    c.enable_spring(i as i32 + 3, false);
-                }
-            }
-
-            if soft_solver {
-                c.set_equilibrium_point();
-            }
         }
 
-        Self {
+        let joint = Self {
             name: pmx_joint.local_name.clone(),
             rigid_body_a_index: pmx_joint.rigid_body_a_index,
             rigid_body_b_index: pmx_joint.rigid_body_b_index,
+            rotation_spring: pmx_joint.rotation_spring,
             constraint,
+        };
+        joint.apply_solver_mode(soft_solver);
+        joint
+    }
+
+    /// 运行时切换求解器预设时同步更新关节弹簧与软限位参数（无需重载模型）
+    pub fn apply_solver_mode(&self, soft_solver: bool) {
+        let Some(ref c) = self.constraint else {
+            return;
+        };
+        c.use_frame_offset(soft_solver);
+        let stop_cfm = if soft_solver { 0.005 } else { 0.0 };
+        for axis in 0..6 {
+            c.set_param(BT_CONSTRAINT_STOP_ERP, 0.475, axis);
+            c.set_param(BT_CONSTRAINT_STOP_CFM, stop_cfm, axis);
+        }
+        for i in 0..3 {
+            let stiffness = self.rotation_spring[i];
+            if !soft_solver || stiffness.abs() > 1e-6 {
+                c.set_stiffness(i as i32 + 3, stiffness);
+                c.enable_spring(i as i32 + 3, true);
+            } else {
+                c.enable_spring(i as i32 + 3, false);
+            }
+        }
+        if soft_solver {
+            c.set_equilibrium_point();
         }
     }
 }

@@ -346,6 +346,8 @@ public final class RagdollManager {
         // [12] 总质量 / [13] 手臂限位：0 = 引擎默认
         // [14] 世界米 → 模型单位换算（含用户模型缩放；速度换算用）
         params[14] = unitToMeter;
+        // [15] 随机倒地种子（0 = 关闭；>0 = 开启随机并作为种子）
+        params[15] = nextRagdollRandomSeed();
         return params;
     }
 
@@ -650,6 +652,8 @@ public final class RagdollManager {
         if (source != null && !source.isRemoved()) {
             params[4] = source.yBodyRot * DEGREES_TO_RADIANS;
         }
+        // 以启物理当刻读取的实时配置为准，允许玩家在不重进游戏时立刻切换随机开关
+        params[15] = nextRagdollRandomSeed();
         boolean ok;
         try {
             ok = ragdollPort.enterRagdoll(handle, params);
@@ -667,6 +671,14 @@ public final class RagdollManager {
         LOGGER.info("[Ragdoll] 布娃娃启用: id={} 交接速度=({}, {}, {}) m/s",
                 corpse.id, params[1], params[2], params[3]);
         return true;
+    }
+
+    /** 生成 24-bit 精确浮点安全非零随机种子；关闭随机开关时返回 0。 */
+    private static float nextRagdollRandomSeed() {
+        if (!ConfigManager.isRagdollRandomPoseEnabled()) {
+            return 0.0f;
+        }
+        return (float) java.util.concurrent.ThreadLocalRandom.current().nextInt(1, 0x0080_0000);
     }
 
     /**

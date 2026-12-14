@@ -264,6 +264,9 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollEna
         if buf[13].is_finite() && buf[13] > 0.0 {
             p.arm_limit = buf[13];
         }
+        if buf[15].is_finite() && buf[15] > 0.0 {
+            p.random_seed = (buf[15].round() as u32).max(1);
+        }
 
         let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
         let mut m = model_arc.lock()?;
