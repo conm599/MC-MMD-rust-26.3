@@ -8,8 +8,10 @@
 package com.shiroha.mmdskin.mixin.neoforge;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.client.draw.EntityBaseRenderBridge;
 import com.shiroha.mmdskin.client.draw.MmdRenderRouter;
+import com.shiroha.mmdskin.client.frame.MmdRenderSnapshot;
 import com.shiroha.mmdskin.client.frame.MmdRenderStateExtension;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.EntityRenderer;
@@ -44,11 +46,35 @@ public abstract class NeoForgeEntityBaseRenderMixin
         if (!(state instanceof MmdRenderStateExtension extension)) {
             return;
         }
-        int packedLight = state.lightCoords;
-        MmdRenderRouter.Result result = state instanceof AvatarRenderState playerState
-                ? MmdRenderRouter.routePlayer(extension.mmdskin$snapshot(), playerState,
-                        poseStack, collector, packedLight, false)
-                : MmdRenderRouter.route(extension.mmdskin$snapshot(), poseStack, packedLight, false);
+        MmdRenderSnapshot snapshot = extension.mmdskin$snapshot();
+        if (snapshot == null) {
+            return;
+        }
+        // InventoryScreen.extractEntityInInventoryFollowsMouse 在 createRenderState 之后
+        // 会覆写 state.bodyRot / yRot / xRot / scale，这里必须在提交前同步到快照上。
+        snapshot = snapshot.withPose(snapshot.pose().withOrientation(state.bodyRot, state.yRot, state.xRot));
+        boolean isInventory = snapshot.context() == MmdRenderSnapshot.Context.INVENTORY
+                || MmdClientRenderRuntime.currentIfInstalled()
+                        .map(runtime -> runtime.inventory().active())
+                        .orElse(false);
+        int packedLight = isInventory ? 0xF000F0 : state.lightCoords;
+        boolean pushedInventoryScale = isInventory
+                && Float.isFinite(state.scale) && state.scale > 0.0F && state.scale != 1.0F;
+        if (pushedInventoryScale) {
+            poseStack.pushPose();
+            poseStack.scale(state.scale, state.scale, state.scale);
+        }
+        MmdRenderRouter.Result result;
+        try {
+            result = state instanceof AvatarRenderState playerState
+                    ? MmdRenderRouter.routePlayer(snapshot, playerState,
+                            poseStack, collector, packedLight, false)
+                    : MmdRenderRouter.route(snapshot, poseStack, packedLight, false);
+        } finally {
+            if (pushedInventoryScale) {
+                poseStack.popPose();
+            }
+        }
         if (result == MmdRenderRouter.Result.FALLTHROUGH) {
             return;
         }

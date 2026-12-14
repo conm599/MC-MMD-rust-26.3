@@ -7,6 +7,7 @@ import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.config.ConfigData;
 import com.shiroha.mmdskin.config.ConfigManager;
 import com.shiroha.mmdskin.config.UIConstants;
+import com.shiroha.mmdskin.debug.client.RapidDeathTestController;
 import com.shiroha.mmdskin.fabric.render.MobReplacementTargets;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -449,6 +450,18 @@ public final class ModConfigScreen {
             .setTooltip(Component.translatable("gui.mmdskin.mod_settings.debug_hud.tooltip"))
             .setSaveConsumer(value -> data.debugHudEnabled = value)
             .build());
+
+        category.addEntry(entryBuilder
+            .startIntSlider(
+                Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count"),
+                data.debugRapidDeathCount, 0, 100)
+            .setDefaultValue(0)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count.tooltip"))
+            .setTextGetter(value -> value.intValue() <= 0
+                ? Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count.off")
+                : Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count.value", value))
+            .setSaveConsumer(value -> data.debugRapidDeathCount = Math.max(0, value))
+            .build());
     }
 
     private static void buildVrCategory(ConfigBuilder builder, ConfigEntryBuilder entryBuilder, ConfigData data) {
@@ -545,6 +558,15 @@ public final class ModConfigScreen {
                 .setSaveConsumer(value -> data.ragdollRandomPoseEnabled = value)
                 .build());
 
+        category.addEntry(entryBuilder
+                .startBooleanToggle(
+                        Component.translatable("gui.mmdskin.mod_settings.ragdoll_auto_freeze_lod"),
+                        data.ragdollAutoFreezeAndLodEnabled)
+                .setDefaultValue(false)
+                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_auto_freeze_lod.tooltip"))
+                .setSaveConsumer(value -> data.ragdollAutoFreezeAndLodEnabled = value)
+                .build());
+
         // 这项 Cloth Config 版本没有下拉控件：保留模式用 int 滑条 0-2 映射三种模式
         category.addEntry(entryBuilder
                 .startIntSlider(
@@ -592,12 +614,11 @@ public final class ModConfigScreen {
         category.addEntry(entryBuilder
                 .startIntSlider(
                         Component.translatable("gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds"),
-                        data.ragdollPhysicsKeepSeconds, 0, 3600)
-                .setDefaultValue(60)
+                        Math.max(5, data.ragdollPhysicsKeepSeconds), 5, 3600)
+                .setDefaultValue(5)
                 .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds.tooltip"))
-                .setTextGetter(value -> value.intValue() == 0
-                        ? Component.translatable("gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds.forever")
-                        : Component.translatable("gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds.value", value))
+                .setTextGetter(value -> Component.translatable(
+                        "gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds.value", value))
                 .setSaveConsumer(value -> data.ragdollPhysicsKeepSeconds = value)
                 .build());
 
@@ -660,10 +681,15 @@ public final class ModConfigScreen {
     }
 
     static void saveConfig(ConfigData data) {
+        int rapidDeathCount = Math.max(0, data.debugRapidDeathCount);
+        data.debugRapidDeathCount = 0;
         cleanupInvalidMobReplacements(data);
         MmdSkinConfig.save();
         MmdClientRenderRuntime.current().models().tick();
         applyPhysicsConfig(data);
+        if (rapidDeathCount > 0) {
+            RapidDeathTestController.getInstance().start(rapidDeathCount);
+        }
     }
 
     static String getMobReplacementValue(ConfigData data, String entityTypeId) {

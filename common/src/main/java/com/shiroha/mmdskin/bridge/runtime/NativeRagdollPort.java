@@ -40,6 +40,11 @@ public interface NativeRagdollPort {
 
     boolean isRagdollActive(long modelHandle);
 
+    /** 查询布娃娃是否已倒地完全静止，可用于提前休眠物理。 */
+    default boolean isRagdollSettled(long modelHandle) {
+        return false;
+    }
+
     /** 冻结/解冻布娃娃（冻结 = 姿势保持 + 跳过步进；性能保持期到点后调用）。 */
     void setRagdollFrozen(long modelHandle, boolean frozen);
 

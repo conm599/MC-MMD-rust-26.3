@@ -18,6 +18,7 @@ import com.shiroha.mmdskin.config.ConfigManager;
 import com.shiroha.mmdskin.config.ModelConfigData;
 import com.shiroha.mmdskin.config.ModelConfigManager;
 import com.shiroha.mmdskin.player.runtime.EntityAnimState;
+import net.minecraft.client.Camera;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -110,6 +111,10 @@ public final class RagdollManager {
 
     /** 地面高度复检节流（毫秒）。 */
     private static final long GROUND_CHECK_INTERVAL_MS = 1000;
+    /** 倒地启物理后允许开始检查静置休眠的最小延迟（毫秒）。 */
+    private static final long AUTO_SETTLE_DELAY_MS = 2200L;
+    /** 静置状态查询节流间隔（毫秒）。 */
+    private static final long SETTLE_CHECK_INTERVAL_MS = 400L;
     /** 模型缓存续命 / 重载检测间隔（毫秒）。 */
     private static final long CACHE_TOUCH_INTERVAL_MS = 5000;
     /** 布娃娃启动失败后的重试冷却（毫秒）。 */
@@ -217,8 +222,13 @@ public final class RagdollManager {
         int renderedFrames;
         /** 启物理成功的时刻（物理保持时长计时起点）。 */
         long ragdollReadyMs;
-        /** 物理已冻结（保持期到点）：姿势保持、跳过布娃娃步进与 MMD 物理。 */
+        /** 物理已冻结（静置提前休眠或保持期到点）：姿势保持、跳过布娃娃步进与 MMD 物理。 */
         boolean physicsFrozen;
+        /** 因倒地静置提前自动休眠（地面塌陷时可自动解冻续落）。 */
+        boolean autoFrozen;
+        /** 达到 ragdollPhysicsKeepSeconds 后的永久冻结。 */
+        boolean permanentFrozen;
+        long lastSettleCheckMs;
         /** 缓存的打包光照（tick 里刷新，避免每帧重复查光照引擎）。 */
         int packedLight = LightCoordsUtil.FULL_BRIGHT;
         /** 尸体模型实例（异步加载完成后填充）。 */
@@ -433,18 +443,25 @@ public final class RagdollManager {
                 syncCorpseCenter(corpse);
             }
 
-            // 地面高度复检（射线检测，节流；模型就绪即生效；冻结后无意义，跳过省性能）
-            if (corpse.renderReady && !corpse.physicsFrozen
+            // 地面高度复检（射线检测，节流；已永久冻结则跳过，静置自动休眠的仍检测以支持挖空地面续落）
+            if (corpse.renderReady && !corpse.permanentFrozen
                     && now - corpse.lastGroundCheckMs > GROUND_CHECK_INTERVAL_MS) {
                 corpse.lastGroundCheckMs = now;
                 double groundY = sampleGroundY(
                         minecraft.level, corpse.centerX, corpse.centerY, corpse.centerZ, corpse.groundWorldY);
                 if (Math.abs(groundY - corpse.groundWorldY) > 0.01) {
+                    boolean dropped = groundY < corpse.groundWorldY - 0.05;
                     LOGGER.info("[Ragdoll] 地面高度变化: id={} {} -> {}", corpse.id, corpse.groundWorldY, groundY);
                     corpse.groundWorldY = groundY;
                     corpse.pendingParams[0] = (float) ((groundY - corpse.y) / corpse.unitToMeter);
                     long handle = handleOf(corpse);
                     if (corpse.ragdollReady && handle != 0L) {
+                        if (corpse.autoFrozen && dropped) {
+                            safeUnfreezeRagdoll(handle);
+                            corpse.physicsFrozen = false;
+                            corpse.autoFrozen = false;
+                            corpse.lastSettleCheckMs = now;
+                        }
                         safeSetRagdollGround(handle, corpse.pendingParams[0]);
                     }
                 }
@@ -453,15 +470,35 @@ public final class RagdollManager {
             // 刷新尸体所在位置的原版打包光照（tick 频率即可；26.3 没有 LevelRenderer.getLightColor）
             refreshPackedLight(minecraft.level, corpse);
 
-            // 物理保持期到点 → 冻结（性能优化）：跳过布娃娃步进 + 关 MMD 物理（发饰/裙摆），
-            // 接管骨全局矩阵停在最后一次物理姿势，尸体可见但不再消耗物理 CPU。
-            if (corpse.ragdollReady && !corpse.physicsFrozen) {
+            // 物理冻结与静置自动休眠：
+            // 1. 保持期到点 → 永久冻结；
+            // 2. 开启「布娃娃静止冻结与动画 LOD」时，倒地 2.2 秒后全部刚体已静置 → 提前自动休眠，地面塌陷可恢复；
+            //    若玩家在设置里关闭了该开关，则已自动休眠但未到保持期上限的尸体恢复激活。
+            if (corpse.ragdollReady && !corpse.permanentFrozen) {
                 int keepSeconds = ConfigManager.getRagdollPhysicsKeepSeconds();
                 long handle = handleOf(corpse);
+                boolean autoFreezeEnabled = ConfigManager.isRagdollAutoFreezeAndLodEnabled();
                 if (keepSeconds > 0 && now - corpse.ragdollReadyMs > keepSeconds * 1000L && handle != 0L) {
-                    safeFreezeRagdoll(handle);
+                    if (!corpse.physicsFrozen) {
+                        safeFreezeRagdoll(handle);
+                    }
                     corpse.physicsFrozen = true;
+                    corpse.autoFrozen = false;
+                    corpse.permanentFrozen = true;
                     LOGGER.info("[Ragdoll] 物理保持期到点，尸体冻结: id={} ({} s)", corpse.id, keepSeconds);
+                } else if (!autoFreezeEnabled && corpse.autoFrozen && handle != 0L) {
+                    safeUnfreezeRagdoll(handle);
+                    corpse.physicsFrozen = false;
+                    corpse.autoFrozen = false;
+                } else if (autoFreezeEnabled && !corpse.physicsFrozen && handle != 0L
+                        && now - corpse.ragdollReadyMs >= AUTO_SETTLE_DELAY_MS
+                        && now - corpse.lastSettleCheckMs >= SETTLE_CHECK_INTERVAL_MS) {
+                    corpse.lastSettleCheckMs = now;
+                    if (safeIsRagdollSettled(handle)) {
+                        safeFreezeRagdoll(handle);
+                        corpse.physicsFrozen = true;
+                        corpse.autoFrozen = true;
+                    }
                 }
             }
 
@@ -745,6 +782,14 @@ public final class RagdollManager {
         if (runtime == null) {
             return;
         }
+        boolean autoFreezeAndLodEnabled = ConfigManager.isRagdollAutoFreezeAndLodEnabled();
+        Minecraft minecraft = Minecraft.getInstance();
+        Camera camera = minecraft != null && minecraft.gameRenderer != null
+                ? minecraft.gameRenderer.mainCamera()
+                : null;
+        Vec3 lookVector = camera != null && camera.isInitialized()
+                ? Vec3.directionFromRotation(camera.xRot(), camera.yRot())
+                : null;
         for (Corpse corpse : corpses.values()) {
             if (!corpse.renderReady || corpse.model == null) {
                 continue;
@@ -787,7 +832,19 @@ public final class RagdollManager {
             // 后面按"2 秒兜底"启物理就会按 T-pose 摊开。
             // 例外：冻结后的尸体不再推进（姿势已定型，继续推进没有收益）。
             if (shouldAdvanceCorpse(corpse)) {
-                runtime.frameUpdater().updateOnce(frameId, instance, snapshot, deltaSeconds);
+                if (corpse.ragdollReady) {
+                    float maxPhysDist = ConfigManager.getPhysicsLodMaxDistance();
+                    boolean withinRange = maxPhysDist <= 0.0F
+                            || distanceSquared <= (double) maxPhysDist * maxPhysDist;
+                    if (withinRange) {
+                        runtime.physicsBudget().record(instance.modelInstanceId(), distanceSquared, false);
+                    }
+                    instance.setPhysicsEnabled(withinRange && runtime.physicsBudget().isAllowed(instance.modelInstanceId()));
+                }
+                boolean allowLod = autoFreezeAndLodEnabled
+                        && corpse.ragdollReady
+                        && corpse.renderedFrames >= MIN_RENDERED_FRAMES;
+                runtime.frameUpdater().updateOnce(frameId, instance, snapshot, deltaSeconds, allowLod);
                 // 计数口径是"推进过的帧数"而不是"真正绘制过的帧数"：
                 // 26.3 把推进与绘制解耦了，远离视线的尸体每帧也在推进动画/骨骼，
                 // 却要等满 2 秒兜底才启物理，多余的延迟。
@@ -796,7 +853,13 @@ public final class RagdollManager {
             if (!visible) {
                 continue;
             }
-            runtime.frameQueue().enqueue(new MmdDrawRequest(instance, snapshot, choosePipeline(), false));
+            boolean inCameraView = lookVector == null
+                    || distanceSquared <= 9.0D
+                    || (cdx * lookVector.x + cdy * lookVector.y + cdz * lookVector.z) >= -3.0D;
+            runtime.frameQueue().enqueue(
+                    new MmdDrawRequest(instance, snapshot, choosePipeline(), false),
+                    null,
+                    inCameraView);
         }
     }
 
@@ -1100,6 +1163,14 @@ public final class RagdollManager {
 
     /** 断线 / 换世界清理。 */
     public void clearAll() {
+        boolean autoFreezeAndLodEnabled = ConfigManager.isRagdollAutoFreezeAndLodEnabled();
+        Minecraft minecraft = Minecraft.getInstance();
+        Camera camera = minecraft != null && minecraft.gameRenderer != null
+                ? minecraft.gameRenderer.mainCamera()
+                : null;
+        Vec3 lookVector = camera != null && camera.isInitialized()
+                ? Vec3.directionFromRotation(camera.xRot(), camera.yRot())
+                : null;
         for (Corpse corpse : corpses.values()) {
             releaseCorpse(corpse);
         }
@@ -1238,6 +1309,23 @@ public final class RagdollManager {
             ragdollPort.setRagdollFrozen(handle, true);
         } catch (Throwable error) {
             LOGGER.warn("[Ragdoll] 冻结失败（原生库可能未重编）: handle={}", handle, error);
+        }
+    }
+
+    private void safeUnfreezeRagdoll(long handle) {
+        try {
+            ragdollPort.setRagdollFrozen(handle, false);
+            ragdollPort.setModelPhysicsEnabled(handle, true);
+        } catch (Throwable error) {
+            LOGGER.warn("[Ragdoll] 解冻失败（原生库可能未重编）: handle={}", handle, error);
+        }
+    }
+
+    private boolean safeIsRagdollSettled(long handle) {
+        try {
+            return ragdollPort.isRagdollSettled(handle);
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 }

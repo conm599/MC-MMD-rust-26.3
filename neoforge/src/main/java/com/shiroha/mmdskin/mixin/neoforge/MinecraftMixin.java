@@ -3,14 +3,13 @@ package com.shiroha.mmdskin.mixin.neoforge;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.stage.client.camera.MMDCameraController;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
-import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -57,32 +56,31 @@ public abstract class MinecraftMixin {
         if (!firstPersonCamera.shouldValidateVanillaReach(player)) {
             return;
         }
+        if (player.getActiveItem().has(DataComponents.ATTACK_RANGE)) {
+            // 带自定义攻击距离的物品已由 LocalPlayer.raycastHitResult 通过 EntityMixin 对齐眼位和视线方向处理。
+            return;
+        }
 
-        Vec3 cameraPos = mc.gameRenderer.mainCamera().position();
+        Vec3 cameraPos = firstPersonCamera
+                .resolveInteractionEyePosition(player, partialTick, mc.gameRenderer.mainCamera())
+                .orElse(mc.gameRenderer.mainCamera().position());
         Vec3 viewDir = player.getViewVector(partialTick);
         if (viewDir.lengthSqr() < 1.0E-6) {
             return;
         }
 
-        Vec3 vanillaEyePos = firstPersonCamera.vanillaEyePosition(player, partialTick);
         double blockRange = player.blockInteractionRange();
         double entityRange = player.entityInteractionRange();
-        HitResult missHit = player.pick(0.0D, partialTick, false);
         HitResult blockHit = player.pick(blockRange, partialTick, false);
-        HitResult vanillaRayBlockHit = mc.level.clip(new ClipContext(
-            vanillaEyePos,
-            vanillaEyePos.add(viewDir.scale(blockRange)),
-            ClipContext.Block.OUTLINE,
-            ClipContext.Fluid.NONE,
-            player
-        ));
-        HitResult allowedBlockHit = mmdskin$filterBlockHitByVanillaReach(blockHit, vanillaRayBlockHit);
-        HitResult finalHit = allowedBlockHit != null ? allowedBlockHit : missHit;
+        HitResult finalHit = blockHit;
         mc.crosshairPickEntity = null;
 
         if (entityRange > 1.0E-6D) {
             Vec3 entityEnd = cameraPos.add(viewDir.scale(entityRange));
-            AABB searchBox = player.getBoundingBox().expandTowards(viewDir.scale(entityRange)).inflate(1.0D, 1.0D, 1.0D);
+            AABB searchBox = player.getBoundingBox()
+                .minmax(new AABB(cameraPos, cameraPos))
+                .expandTowards(viewDir.scale(entityRange))
+                .inflate(1.0D, 1.0D, 1.0D);
             double maxDistanceSqr = mmdskin$getHitDistanceSqr(cameraPos, blockHit, entityRange);
             EntityHitResult entityHit = ProjectileUtil.getEntityHitResult(
                 player,
@@ -92,13 +90,12 @@ public abstract class MinecraftMixin {
                 target -> !target.isSpectator() && target.isPickable(),
                 maxDistanceSqr
             );
-            EntityHitResult allowedEntityHit = mmdskin$filterEntityHitByVanillaReach(vanillaEyePos, entityHit, entityRange);
-            if (allowedEntityHit != null) {
-                double entityDistanceSqr = cameraPos.distanceToSqr(allowedEntityHit.getLocation());
-                double blockDistanceSqr = mmdskin$getHitDistanceSqr(cameraPos, allowedBlockHit, entityRange);
+            if (entityHit != null) {
+                double entityDistanceSqr = cameraPos.distanceToSqr(entityHit.getLocation());
+                double blockDistanceSqr = mmdskin$getHitDistanceSqr(cameraPos, blockHit, entityRange);
                 if (entityDistanceSqr <= entityRange * entityRange + 1.0E-6D && entityDistanceSqr <= blockDistanceSqr) {
-                    finalHit = allowedEntityHit;
-                    Entity target = allowedEntityHit.getEntity();
+                    finalHit = entityHit;
+                    Entity target = entityHit.getEntity();
                     if (target instanceof LivingEntity || target instanceof ItemFrame) {
                         mc.crosshairPickEntity = target;
                     }
@@ -107,25 +104,6 @@ public abstract class MinecraftMixin {
         }
 
         mc.hitResult = finalHit;
-    }
-
-    private static HitResult mmdskin$filterBlockHitByVanillaReach(HitResult cameraHit, HitResult vanillaHit) {
-        if (cameraHit == null || vanillaHit == null) {
-            return null;
-        }
-        if (cameraHit.getType() != HitResult.Type.BLOCK || vanillaHit.getType() != HitResult.Type.BLOCK) {
-            return null;
-        }
-        BlockHitResult cameraBlockHit = (BlockHitResult) cameraHit;
-        BlockHitResult vanillaBlockHit = (BlockHitResult) vanillaHit;
-        return cameraBlockHit.getBlockPos().equals(vanillaBlockHit.getBlockPos()) ? cameraHit : null;
-    }
-
-    private static EntityHitResult mmdskin$filterEntityHitByVanillaReach(Vec3 vanillaEyePos, EntityHitResult hitResult, double maxRange) {
-        if (hitResult == null) {
-            return null;
-        }
-        return vanillaEyePos.distanceToSqr(hitResult.getLocation()) <= maxRange * maxRange + 1.0E-6D ? hitResult : null;
     }
 
     private static double mmdskin$getHitDistanceSqr(Vec3 cameraPos, HitResult hitResult, double fallbackRange) {

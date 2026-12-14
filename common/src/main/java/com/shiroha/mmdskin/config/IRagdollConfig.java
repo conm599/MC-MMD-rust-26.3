@@ -59,11 +59,16 @@ public interface IRagdollConfig {
      * 性能优化）；0 = 永久模拟直到尸体被移除。
      */
     default int getRagdollPhysicsKeepSeconds() {
-        return 60;
+        return 5;
     }
 
     /** 死亡启物理时施加随机倒地倾向与肢体微扰（默认开启）。 */
     default boolean isRagdollRandomPoseEnabled() {
         return true;
+    }
+
+    /** 尸体静止后提前自动冻结物理，并启用布娃娃后的动画降频 LOD（默认关闭）。 */
+    default boolean isRagdollAutoFreezeAndLodEnabled() {
+        return false;
     }
 }

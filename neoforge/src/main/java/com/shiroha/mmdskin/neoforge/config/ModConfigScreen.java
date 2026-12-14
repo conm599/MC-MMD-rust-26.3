@@ -5,7 +5,9 @@ import com.shiroha.mmdskin.bridge.NativePortAdapters;
 import com.shiroha.mmdskin.asset.catalog.ModelInfo;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.config.ConfigData;
+import com.shiroha.mmdskin.config.ConfigManager;
 import com.shiroha.mmdskin.config.UIConstants;
+import com.shiroha.mmdskin.debug.client.RapidDeathTestController;
 import com.shiroha.mmdskin.neoforge.render.MobReplacementTargets;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -93,6 +95,15 @@ public final class ModConfigScreen {
             .setTooltip(Component.translatable("gui.mmdskin.mod_settings.first_person_camera_vertical_offset.tooltip"))
             .setTextGetter(value -> Component.literal(String.format(Locale.ROOT, "%.3f", value.intValue() / 1000.0F)))
             .setSaveConsumer(value -> data.firstPersonCameraVerticalOffset = value.intValue() / 1000.0F)
+            .build());
+
+        category.addEntry(entryBuilder
+            .startBooleanToggle(
+                Component.translatable("gui.mmdskin.mod_settings.model_height_arm_reach"),
+                ConfigManager.isModelHeightArmReachEnabled())
+            .setDefaultValue(false)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.model_height_arm_reach.tooltip"))
+            .setSaveConsumer(ConfigManager::setModelHeightArmReachEnabled)
             .build());
     }
 
@@ -355,6 +366,60 @@ public final class ModConfigScreen {
             .setSaveConsumer(value -> data.physicsDebugLog = value)
             .build());
 
+        List<AbstractConfigListEntry> collisionEntries = new ArrayList<>();
+        collisionEntries.add(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance"), data.physicsArmAvoidanceEnabled)
+            .setDefaultValue(false)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance.tooltip"))
+            .setSaveConsumer(value -> data.physicsArmAvoidanceEnabled = value)
+            .build());
+        collisionEntries.add(entryBuilder
+            .startIntSlider(
+                Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance_distance"),
+                Math.round(data.physicsArmAvoidanceDistance * 100.0F),
+                -35, 80)
+            .setDefaultValue(5)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance_distance.tooltip"))
+            .setTextGetter(value -> Component.literal(String.format(Locale.ROOT, "%.2f", value.intValue() / 100.0F)))
+            .setSaveConsumer(value -> data.physicsArmAvoidanceDistance = value.intValue() / 100.0F)
+            .build());
+        collisionEntries.add(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_cloth_leg_collision"), data.physicsClothLegCollisionEnabled)
+            .setDefaultValue(false)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_cloth_leg_collision.tooltip"))
+            .setSaveConsumer(value -> data.physicsClothLegCollisionEnabled = value)
+            .build());
+        collisionEntries.add(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_global_collision"), data.physicsGlobalCollisionEnabled)
+            .setDefaultValue(true)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_global_collision.tooltip"))
+            .setSaveConsumer(value -> data.physicsGlobalCollisionEnabled = value)
+            .build());
+        collisionEntries.add(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.physics_idle_stabilize"), data.physicsIdleStabilizeEnabled)
+            .setDefaultValue(true)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_idle_stabilize.tooltip"))
+            .setSaveConsumer(value -> data.physicsIdleStabilizeEnabled = value)
+            .build());
+        collisionEntries.add(entryBuilder
+            .startIntSlider(
+                Component.translatable("gui.mmdskin.mod_settings.physics_solver_mode"),
+                data.physicsSoftSolverEnabled ? 1 : 0,
+                0, 1)
+            .setDefaultValue(0)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_solver_mode.tooltip"))
+            .setTextGetter(value -> Component.translatable(
+                value.intValue() == 1
+                    ? "gui.mmdskin.mod_settings.physics_solver_mode.soft"
+                    : "gui.mmdskin.mod_settings.physics_solver_mode.standard"))
+            .setSaveConsumer(value -> data.physicsSoftSolverEnabled = value.intValue() == 1)
+            .build());
+
+        category.addEntry(entryBuilder
+            .startSubCategory(Component.translatable("gui.mmdskin.mod_settings.physics_collision_group"), collisionEntries)
+            .setExpanded(true)
+            .build());
+
         List<AbstractConfigListEntry> lodEntries = new ArrayList<>();
         lodEntries.add(entryBuilder
             .startIntSlider(Component.translatable("gui.mmdskin.mod_settings.max_physics_models"), data.maxPhysicsModelsPerFrame, 1, 50)
@@ -384,6 +449,18 @@ public final class ModConfigScreen {
             .setDefaultValue(false)
             .setTooltip(Component.translatable("gui.mmdskin.mod_settings.debug_hud.tooltip"))
             .setSaveConsumer(value -> data.debugHudEnabled = value)
+            .build());
+
+        category.addEntry(entryBuilder
+            .startIntSlider(
+                Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count"),
+                data.debugRapidDeathCount, 0, 100)
+            .setDefaultValue(0)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count.tooltip"))
+            .setTextGetter(value -> value.intValue() <= 0
+                ? Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count.off")
+                : Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count.value", value))
+            .setSaveConsumer(value -> data.debugRapidDeathCount = Math.max(0, value))
             .build());
     }
 
@@ -472,6 +549,24 @@ public final class ModConfigScreen {
                 .setSaveConsumer(value -> data.ragdollEnabled = value)
                 .build());
 
+        category.addEntry(entryBuilder
+                .startBooleanToggle(
+                        Component.translatable("gui.mmdskin.mod_settings.ragdoll_random_pose"),
+                        data.ragdollRandomPoseEnabled)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_random_pose.tooltip"))
+                .setSaveConsumer(value -> data.ragdollRandomPoseEnabled = value)
+                .build());
+
+        category.addEntry(entryBuilder
+                .startBooleanToggle(
+                        Component.translatable("gui.mmdskin.mod_settings.ragdoll_auto_freeze_lod"),
+                        data.ragdollAutoFreezeAndLodEnabled)
+                .setDefaultValue(false)
+                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_auto_freeze_lod.tooltip"))
+                .setSaveConsumer(value -> data.ragdollAutoFreezeAndLodEnabled = value)
+                .build());
+
         // 这项 Cloth Config 版本没有下拉控件：保留模式用 int 滑条 0-2 映射三种模式
         category.addEntry(entryBuilder
                 .startIntSlider(
@@ -519,12 +614,11 @@ public final class ModConfigScreen {
         category.addEntry(entryBuilder
                 .startIntSlider(
                         Component.translatable("gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds"),
-                        data.ragdollPhysicsKeepSeconds, 0, 3600)
-                .setDefaultValue(60)
+                        Math.max(5, data.ragdollPhysicsKeepSeconds), 5, 3600)
+                .setDefaultValue(5)
                 .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds.tooltip"))
-                .setTextGetter(value -> value.intValue() == 0
-                        ? Component.translatable("gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds.forever")
-                        : Component.translatable("gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds.value", value))
+                .setTextGetter(value -> Component.translatable(
+                        "gui.mmdskin.mod_settings.ragdoll_physics_keep_seconds.value", value))
                 .setSaveConsumer(value -> data.ragdollPhysicsKeepSeconds = value)
                 .build());
 
@@ -587,10 +681,15 @@ public final class ModConfigScreen {
     }
 
     static void saveConfig(ConfigData data) {
+        int rapidDeathCount = Math.max(0, data.debugRapidDeathCount);
+        data.debugRapidDeathCount = 0;
         cleanupInvalidMobReplacements(data);
         MmdSkinConfig.save();
         MmdClientRenderRuntime.current().models().tick();
         applyPhysicsConfig(data);
+        if (rapidDeathCount > 0) {
+            RapidDeathTestController.getInstance().start(rapidDeathCount);
+        }
     }
 
     static String getMobReplacementValue(ConfigData data, String entityTypeId) {
@@ -652,6 +751,12 @@ public final class ModConfigScreen {
                 data.physicsKinematicFilter,
                 data.physicsDebugLog
             );
+            NativePortAdapters.physics().setArmAvoidanceEnabled(data.physicsArmAvoidanceEnabled);
+            NativePortAdapters.physics().setArmAvoidanceDistance(data.physicsArmAvoidanceDistance);
+            NativePortAdapters.physics().setClothLegCollisionEnabled(data.physicsClothLegCollisionEnabled);
+            NativePortAdapters.physics().setIdleStabilizeEnabled(data.physicsIdleStabilizeEnabled);
+            NativePortAdapters.physics().setGlobalCollisionEnabled(data.physicsGlobalCollisionEnabled);
+            NativePortAdapters.physics().setSoftSolverEnabled(data.physicsSoftSolverEnabled);
         } catch (UnsatisfiedLinkError error) {
             LOGGER.warn("Physics JNI is unavailable; skip runtime physics config sync.", error);
         }

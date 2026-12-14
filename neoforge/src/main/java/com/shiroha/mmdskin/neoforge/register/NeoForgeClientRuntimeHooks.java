@@ -5,9 +5,13 @@ import com.shiroha.mmdskin.bonesync.BoneSyncManager;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.config.UIConstants;
 import com.shiroha.mmdskin.debug.client.PerformanceHud;
+import com.shiroha.mmdskin.debug.client.RapidDeathTestController;
 import com.shiroha.mmdskin.distrib.ModelDistributionClient;
 import com.shiroha.mmdskin.neoforge.network.MmdSkinNetworkPack;
+import com.shiroha.mmdskin.neoforge.network.MmdSkinPayload;
+import com.shiroha.mmdskin.player.ragdoll.RagdollManager;
 import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
+import com.shiroha.mmdskin.player.sync.PlayerViewpointSyncService;
 import com.shiroha.mmdskin.stage.application.StageSessionService;
 import com.shiroha.mmdskin.stage.client.camera.MMDCameraController;
 import com.shiroha.mmdskin.stage.client.sync.StageAnimSyncHelper;
@@ -47,12 +51,24 @@ final class NeoForgeClientRuntimeHooks {
         if (minecraft.player == null) {
             return;
         }
+        PlayerViewpointSyncService.onJoin();
 
         MmdClientRenderRuntime.current().tick();
         StageAnimSyncHelper.tickPending();
         BoneSyncManager.tickLocal();
+        PlayerViewpointSyncService.tickClient(
+                minecraft,
+                () -> minecraft.getConnection() != null && minecraft.getConnection().hasChannel(MmdSkinPayload.TYPE),
+                payload -> MmdSkinNetworkPack.sendToServer(NetworkOpCode.VIEWPOINT_SYNC, minecraft.player.getUUID(), payload));
         // 模型分发的自动下载扫描（只下半径内玩家正在用的、服务器授权过的模型）
         ModelDistributionClient.tickAutoDownload(minecraft);
+        RapidDeathTestController.getInstance().tick(minecraft, () -> {
+            if (minecraft.getConnection() != null && minecraft.getConnection().hasChannel(MmdSkinPayload.TYPE)) {
+                MmdSkinNetworkPack.sendToServer(NetworkOpCode.DEBUG_SELF_KILL, minecraft.player.getUUID(), 1);
+            } else if (minecraft.player.connection != null) {
+                minecraft.player.connection.sendCommand("kill @s");
+            }
+        });
 
         // 26.3 把当前界面挪到了 Minecraft.gui 上（Minecraft.screen 字段已删除）。
         if (minecraft.gui.screen() == null || minecraft.gui.screen() instanceof ConfigWheelScreen) {
@@ -80,6 +96,7 @@ final class NeoForgeClientRuntimeHooks {
         if (minecraft.player == null) {
             return;
         }
+        PlayerViewpointSyncService.onJoin();
 
         String selectedModel = ModelSelectorConfig.getInstance().getPlayerModel(minecraft.player.getName().getString());
         if (selectedModel != null
@@ -92,8 +109,11 @@ final class NeoForgeClientRuntimeHooks {
 
     @SubscribeEvent
     public void onPlayerLoggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        RapidDeathTestController.getInstance().stop();
         MMDCameraController.getInstance().exitStageMode();
         MmdClientRenderRuntime.current().firstPerson().reset();
+        RagdollManager.getInstance().clearAll();
+        PlayerViewpointSyncService.onDisconnect();
         PlayerModelSyncManager.onDisconnect();
         MmdSkinRendererPlayerHelper.onDisconnect();
         BoneSyncManager.onDisconnect();

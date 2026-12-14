@@ -25,6 +25,7 @@ import com.shiroha.mmdskin.client.draw.PipelineVariant;
 import com.shiroha.mmdskin.client.frame.MmdRenderSnapshot;
 import com.shiroha.mmdskin.client.metrics.ModelGpuMetricsPort;
 import com.shiroha.mmdskin.client.texture.MinecraftTextureResource;
+import com.shiroha.mmdskin.client.texture.TextureKey;
 import com.shiroha.mmdskin.client.texture.TextureLease;
 import com.shiroha.mmdskin.client.texture.TextureRepository;
 import com.shiroha.mmdskin.config.ConfigManager;
@@ -33,7 +34,6 @@ import net.minecraft.util.Mth;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.joml.Matrix4f;
-import org.joml.Vector3f;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -45,6 +45,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPort, AutoCloseable {
     private static final Logger LOGGER = LogManager.getLogger();
@@ -190,7 +191,7 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                     continue;
                 }
                 GpuMesh mesh = meshes.computeIfAbsent(request.model().modelInstanceId(), ignored -> new GpuMesh());
-                mesh.prepare(nativeData, encoder, request, description);
+                mesh.prepare(nativeData, textures, encoder, request, description);
                 Matrix4f modelMatrix = request.snapshot().transform().toMatrix()
                         .scale(request.model().renderScale());
                 boolean guiContext = isTargetOverride
@@ -201,7 +202,7 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                     if (!command.visible() || command.indexCount() == 0) {
                         continue;
                     }
-                    TextureLease textureLease = acquireTexture(request, command);
+                    TextureLease textureLease = acquireTexture(request, mesh, commandIndex, command);
                     GpuTexture texture = texture(textureLease, fallback);
                     boolean transparent = requiresTransparentPipeline(request.transparent(), command);
                     double distanceSquared = commandDistanceSquared(modelMatrix, command);
@@ -225,8 +226,18 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
         return draws;
     }
 
-    private TextureLease acquireTexture(MmdDrawRequest request, NativeDrawCommand command) {
+    private TextureLease acquireTexture(MmdDrawRequest request, GpuMesh mesh, int commandIndex,
+                                        NativeDrawCommand command) {
         if (textures == null || command.textureIndex() < 0) {
+            return null;
+        }
+        Optional<TextureKey> cachedKey = commandIndex < mesh.commandTextureKeys.size()
+                ? mesh.commandTextureKeys.get(commandIndex)
+                : Optional.empty();
+        if (cachedKey != null && cachedKey.isPresent()) {
+            return textures.acquire(cachedKey.get()).orElse(null);
+        }
+        if (cachedKey != null && !mesh.commandTextureKeys.isEmpty()) {
             return null;
         }
         return textures.acquire(request.model().nativeHandle(), command.textureIndex()).orElse(null);
@@ -371,9 +382,13 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
     }
 
     private static double commandDistanceSquared(Matrix4f modelMatrix, NativeDrawCommand command) {
-        Vector3f center = modelMatrix.transformPosition(
-                new Vector3f(command.centerX(), command.centerY(), command.centerZ()));
-        return (double) center.x * center.x + (double) center.y * center.y + (double) center.z * center.z;
+        float lx = command.centerX();
+        float ly = command.centerY();
+        float lz = command.centerZ();
+        float cx = modelMatrix.m00() * lx + modelMatrix.m10() * ly + modelMatrix.m20() * lz + modelMatrix.m30();
+        float cy = modelMatrix.m01() * lx + modelMatrix.m11() * ly + modelMatrix.m21() * lz + modelMatrix.m31();
+        float cz = modelMatrix.m02() * lx + modelMatrix.m12() * ly + modelMatrix.m22() * lz + modelMatrix.m32();
+        return (double) cx * cx + (double) cy * cy + (double) cz * cz;
     }
 
     private static PipelineVariant selectMainPipeline(PipelineVariant requested,
@@ -527,9 +542,8 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
         private ByteBuffer vertexStaging;
         private ByteBuffer commandStaging;
         private ByteBuffer paletteStaging;
-        private ByteBuffer boneStaging;
-        private float[][] paletteMatrices = new float[0][];
         private List<NativeDrawCommand> commands = List.of();
+        private List<Optional<TextureKey>> commandTextureKeys = List.of();
         private int vertexBytes;
         private int indexBytes;
         private int indexCount;
@@ -541,8 +555,9 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
         private int vertexStride;
         private int paletteEntryCount;
 
-        private void prepare(NativeRenderDataPort nativeData, CommandEncoder encoder,
-                             MmdDrawRequest request, NativeRenderDataPort.MeshDescription description) {
+        private void prepare(NativeRenderDataPort nativeData, TextureRepository textures,
+                             CommandEncoder encoder, MmdDrawRequest request,
+                             NativeRenderDataPort.MeshDescription description) {
             if (!matches(description)) {
                 rebuildTopology(nativeData, encoder, request.model().nativeHandle(), description);
             }
@@ -568,65 +583,60 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                 requireWritten("copyDrawCommands",
                         nativeData.copyDrawCommands(request.model().nativeHandle(), commandStaging), commandBytes);
                 ArrayList<NativeDrawCommand> decoded = new ArrayList<>(description.drawCommandCount());
+                ArrayList<Optional<TextureKey>> resolvedKeys = new ArrayList<>(description.drawCommandCount());
+                long nativeHandle = request.model().nativeHandle();
                 for (int index = 0; index < description.drawCommandCount(); index++) {
-                    decoded.add(NativeDrawCommand.read(commandStaging, index));
+                    NativeDrawCommand cmd = NativeDrawCommand.read(commandStaging, index);
+                    decoded.add(cmd);
+                    if (textures != null && cmd.textureIndex() >= 0) {
+                        resolvedKeys.add(textures.resolveKey(nativeHandle, cmd.textureIndex()));
+                    } else {
+                        resolvedKeys.add(Optional.empty());
+                    }
                 }
                 commands = List.copyOf(decoded);
+                commandTextureKeys = List.copyOf(resolvedKeys);
                 commandRevision = description.materialRevision();
                 // draw command 的 palette 区间可能随材质变化，必须重新写骨骼槽位。
                 paletteRevision = -1L;
             }
             if (description.gpuSkinningActive() && paletteRevision != description.poseRevision()) {
-                paletteStaging.clear().limit(description.paletteBufferBytes());
+                int paletteBytes = description.paletteBufferBytes();
+                paletteStaging.clear().limit(paletteBytes);
                 requireWritten("copyBonePaletteMatrices",
                         nativeData.copyBonePaletteMatrices(request.model().nativeHandle(), paletteStaging),
-                        description.paletteBufferBytes());
-                for (int entry = 0; entry < paletteMatrices.length; entry++) {
-                    float[] matrix = paletteMatrices[entry];
-                    int byteOffset = entry * 16 * Float.BYTES;
-                    for (int component = 0; component < 16; component++) {
-                        matrix[component] = paletteStaging.getFloat(byteOffset + component * Float.BYTES);
-                    }
-                }
+                        paletteBytes);
                 paletteRevision = description.poseRevision();
-                uploadBonePalette(encoder);
+                uploadBonePalette(encoder, paletteBytes);
             }
         }
 
         /**
-         * 26.3 的骨骼调色板必须放进 uniform buffer，且着色器侧的 MmdBones 块固定 48 个 mat4，
-         * 因此每个 draw command 独占一个 48 槽位的区间。
+         * 直接从 paletteStaging 切片上传给各 DrawCommand 的骨骼调色板，避免经 float[][] 与 boneStaging 二次拆包拷贝。
          */
-        private void uploadBonePalette(CommandEncoder encoder) {
-            if (boneBuffer == null || commands.isEmpty()) {
+        private void uploadBonePalette(CommandEncoder encoder, int paletteBytes) {
+            if (boneBuffer == null || commands.isEmpty() || paletteStaging == null) {
                 return;
             }
+            ByteBuffer view = paletteStaging.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+            int matrixBytes = 16 * Float.BYTES;
             for (int index = 0; index < commands.size(); index++) {
                 NativeDrawCommand command = commands.get(index);
                 int offset = command.paletteOffset();
                 int count = command.paletteCount();
-                if (count <= 0 || offset < 0 || offset + count > paletteMatrices.length) {
+                if (count <= 0 || offset < 0) {
                     continue;
                 }
-                boneStaging.clear();
-                for (int entry = 0; entry < count; entry++) {
-                    float[] matrix = paletteMatrices[offset + entry];
-                    for (int component = 0; component < 16; component++) {
-                        boneStaging.putFloat(matrix[component]);
-                    }
+                int srcOffset = offset * matrixBytes;
+                int payloadBytes = count * matrixBytes;
+                if (srcOffset + payloadBytes > paletteBytes) {
+                    continue;
                 }
-                // 26.3 的 writeToBuffer 提交的是 ByteBuffer.remaining() 字节，
-                // 不是目标 slice 的长度。写完必须把 position 拨回 0、limit 收到
-                // 本次实际写入的字节数，否则提交的是「写入点之后的剩余部分」
-                // （真正的矩阵一个字节都传不过去，MmdBones 全零 → 模型坍缩成一点）。
-                int payloadBytes = count * 16 * Float.BYTES;
-                boneStaging.position(0);
-                boneStaging.limit(payloadBytes);
+                view.limit(srcOffset + payloadBytes);
+                view.position(srcOffset);
                 encoder.writeToBuffer(
                         boneBuffer.slice((long) index * BONE_SLOT_BYTES, payloadBytes),
-                        boneStaging);
-                // 复位 limit，下一轮 clear() 依赖它恢复到完整容量。
-                boneStaging.limit(boneStaging.capacity());
+                        view);
             }
         }
 
@@ -671,18 +681,17 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
             vertexStaging = direct(description.vertexBufferBytes());
             commandStaging = direct(Math.multiplyExact(description.drawCommandCount(), NativeDrawCommand.BYTES));
             paletteStaging = direct(description.paletteBufferBytes());
-            paletteMatrices = new float[description.paletteEntryCount()][16];
             if (gpuSkinning) {
                 boneBuffer = RenderSystem.getDevice().createBuffer(
                         () -> "MMD bone palette " + modelHandle,
                         GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST,
                         Math.multiplyExact((long) Math.max(drawCount, 1), BONE_SLOT_BYTES));
-                boneStaging = direct(BONE_SLOT_BYTES);
             }
             uploadedRevision = -1L;
             commandRevision = -1L;
             paletteRevision = -1L;
             commands = List.of();
+            commandTextureKeys = List.of();
         }
 
         private static ByteBuffer direct(int bytes) {
@@ -739,9 +748,8 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
             vertexStaging = null;
             commandStaging = null;
             paletteStaging = null;
-            boneStaging = null;
-            paletteMatrices = new float[0][];
             commands = List.of();
+            commandTextureKeys = List.of();
         }
     }
 

@@ -8,6 +8,7 @@ import com.shiroha.mmdskin.client.gpu.MmdRenderPipelines;
 import com.shiroha.mmdskin.compat.iris.IrisCompatibility;
 import com.shiroha.mmdskin.config.UIConstants;
 import com.shiroha.mmdskin.debug.client.PerformanceHud;
+import com.shiroha.mmdskin.debug.client.RapidDeathTestController;
 import com.shiroha.mmdskin.distrib.ModelDistributionClient;
 import com.shiroha.mmdskin.fabric.network.MmdSkinNetworkPack;
 import com.shiroha.mmdskin.fabric.network.MmdSkinPayload;
@@ -153,6 +154,13 @@ final class FabricClientRuntimeHooks {
                 payload -> MmdSkinNetworkPack.sendToServer(NetworkOpCode.VIEWPOINT_SYNC, player.getUUID(), payload));
         // 模型分发的自动下载扫描（只下半径内玩家正在用的、服务器授权过的模型）
         ModelDistributionClient.tickAutoDownload(minecraft);
+        RapidDeathTestController.getInstance().tick(minecraft, () -> {
+            if (ClientPlayNetworking.canSend(MmdSkinPayload.TYPE)) {
+                MmdSkinNetworkPack.sendToServer(NetworkOpCode.DEBUG_SELF_KILL, player.getUUID(), 1);
+            } else if (player.connection != null) {
+                player.connection.sendCommand("kill @s");
+            }
+        });
 
         if (!player.isAlive()) {
             MMDCameraController controller = MMDCameraController.getInstance();
@@ -198,6 +206,7 @@ final class FabricClientRuntimeHooks {
     }
 
     private void onDisconnect() {
+        RapidDeathTestController.getInstance().stop();
         MMDCameraController.getInstance().exitStageMode();
         MmdClientRenderRuntime.current().firstPerson().reset();
         RagdollManager.getInstance().clearAll();

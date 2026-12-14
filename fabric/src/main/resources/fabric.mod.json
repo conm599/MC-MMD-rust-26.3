@@ -3,18 +3,19 @@
 	"id": "mmdskin",
 	"version": "${version}",
 	"name": "MMD Skin",
-	"description": "A mod that replaces Minecraft entity rendering with MMD models",
+	"description": "A mod that replaces Minecraft entity rendering with MMD models (forked from shiroha-233/MC-MMD-rust; based on KAIMyEntity)",
 	"authors": [
+		"conm599",
 		"shiroha233",
 		"kjkjkAIStudio(原作者)",
 		"asuka-mio",
 		"Gengorou-C"
 	],
 	"contact": {
-		"homepage": "https://github.com/shiroha233/3d-skin-layers",
-		"sources": "https://github.com/shiroha233/3d-skin-layers"
+		"homepage": "https://github.com/conm599/MC-MMD-rust-26.3",
+		"sources": "https://github.com/conm599/MC-MMD-rust-26.3"
 	},
-	"license": "MIT",
+	"license": "GPL-3.0-only",
 	"icon": "icon.png",
 	"environment": "*",
 	"entrypoints": {

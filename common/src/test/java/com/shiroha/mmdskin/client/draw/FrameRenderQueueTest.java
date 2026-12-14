@@ -2,6 +2,8 @@
 package com.shiroha.mmdskin.client.draw;
 
 import com.shiroha.mmdskin.client.frame.MmdFrameUpdaterTest;
+import com.shiroha.mmdskin.client.frame.MmdRenderSnapshot;
+import com.shiroha.mmdskin.client.model.ModelKey;
 import com.shiroha.mmdskin.config.ConfigManager;
 import org.junit.jupiter.api.Test;
 
@@ -59,6 +61,57 @@ class FrameRenderQueueTest {
             expected.add((long) index);
         }
         assertEquals(expected, order);
+    }
+
+    @Test
+    void shouldKeepNonCorpsePlayersWhenCorpsesFillFrameLimit() {
+        int limit = ConfigManager.getMaxVisibleModelsPerFrame();
+        FrameRenderQueue queue = new FrameRenderQueue();
+        for (int index = 1; index <= limit; index++) {
+            queue.enqueue(requestWithOwner(index, "corpse:p|" + index, 1.0D));
+        }
+        long playerId = limit + 99L;
+        queue.enqueue(requestWithOwner(playerId, "player:local", 4.0D));
+
+        List<Long> drawn = new ArrayList<>();
+        queue.flush(requests -> requests.forEach(request -> drawn.add(request.model().modelInstanceId())));
+
+        assertEquals(limit, drawn.size());
+        org.junit.jupiter.api.Assertions.assertTrue(drawn.contains(playerId));
+    }
+
+    @Test
+    void shouldPrioritizeInViewCorpsesOverBehindCameraCorpsesWhenTruncating() {
+        int limit = ConfigManager.getMaxVisibleModelsPerFrame();
+        FrameRenderQueue queue = new FrameRenderQueue();
+        for (int index = 1; index <= limit; index++) {
+            queue.enqueue(requestWithOwner(index, "corpse:behind|" + index, 1.0D), null, false);
+        }
+        long frontCorpseId = limit + 88L;
+        queue.enqueue(requestWithOwner(frontCorpseId, "corpse:front|" + frontCorpseId, 25.0D), null, true);
+
+        List<Long> drawn = new ArrayList<>();
+        queue.flush(requests -> requests.forEach(request -> drawn.add(request.model().modelInstanceId())));
+
+        assertEquals(limit, drawn.size());
+        org.junit.jupiter.api.Assertions.assertTrue(drawn.contains(frontCorpseId));
+    }
+
+    private static MmdDrawRequest requestWithOwner(long id, String ownerId, double distanceSquared) {
+        MmdRenderSnapshot base = MmdFrameUpdaterTest.snapshot(distanceSquared);
+        MmdRenderSnapshot withOwner = new MmdRenderSnapshot(
+                base.entityId(),
+                new ModelKey("test", ownerId, ModelKey.Usage.ENTITY),
+                base.pose(),
+                base.animationIntent(),
+                base.motion(),
+                base.transform(),
+                base.visibility(),
+                base.glowing(),
+                base.packedLight(),
+                distanceSquared,
+                base.context());
+        return new MmdDrawRequest(new TestDrawModel(id), withOwner, PipelineVariant.OPAQUE, false);
     }
 
     private static MmdDrawRequest request(long id, boolean transparent, double distanceSquared) {

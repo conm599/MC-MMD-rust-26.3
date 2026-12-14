@@ -33,16 +33,29 @@ public final class FrameRenderQueue implements FrameQueueMetricsPort {
             .comparingDouble((QueuedRequest queued) -> queued.request.snapshot().cameraDistanceSquared())
             .thenComparingLong(QueuedRequest::sequence);
 
+    /**
+     * 超限截断顺序：活人玩家/普通实体永远优先于尸体；同为尸体时，镜头前方或近身先于明确在镜头背后的；同类再按距离升序（近的优先）。
+     * 防止满地尸体占满可见上限时把活人玩家挤掉，也避免镜头背后的尸体挤掉视野内可见尸体（转身才闪现）。
+     */
+    private static final Comparator<QueuedRequest> TRUNCATE_ORDER = Comparator
+            .comparing(FrameRenderQueue::isCorpse)
+            .thenComparing((QueuedRequest queued) -> !queued.inCameraView())
+            .thenComparing(NEAREST_FIRST);
+
     private final List<QueuedRequest> requests = new ArrayList<>();
     private long nextSequence;
 
     public void enqueue(MmdDrawRequest request) {
-        enqueue(request, null);
+        enqueue(request, null, true);
     }
 
     public void enqueue(MmdDrawRequest request, AutoCloseable frameLease) {
+        enqueue(request, frameLease, true);
+    }
+
+    public void enqueue(MmdDrawRequest request, AutoCloseable frameLease, boolean inCameraView) {
         requests.add(new QueuedRequest(
-                Objects.requireNonNull(request, "request"), nextSequence++, frameLease));
+                Objects.requireNonNull(request, "request"), nextSequence++, frameLease, inCameraView));
     }
 
     @Override
@@ -87,14 +100,19 @@ public final class FrameRenderQueue implements FrameQueueMetricsPort {
         List<QueuedRequest> selected = queued;
         if (limit > 0 && queued.size() > limit) {
             List<QueuedRequest> nearest = new ArrayList<>(queued);
-            nearest.sort(NEAREST_FIRST);
+            nearest.sort(TRUNCATE_ORDER);
             selected = new ArrayList<>(nearest.subList(0, limit));
         }
         selected.sort(DRAW_ORDER);
         return selected;
     }
 
-    private record QueuedRequest(MmdDrawRequest request, long sequence, AutoCloseable frameLease) {
+    private static boolean isCorpse(QueuedRequest queued) {
+        var key = queued.request.snapshot().modelKey();
+        return key != null && key.ownerId() != null && key.ownerId().startsWith("corpse:");
+    }
+
+    private record QueuedRequest(MmdDrawRequest request, long sequence, AutoCloseable frameLease, boolean inCameraView) {
         private void closeLease() {
             if (frameLease == null) {
                 return;

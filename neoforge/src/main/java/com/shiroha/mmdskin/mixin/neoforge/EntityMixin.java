@@ -37,7 +37,7 @@ public abstract class EntityMixin {
             return;
         }
         runtime.firstPerson().camera()
-                .resolveViewVector(entity, minecraft.gameRenderer.mainCamera())
+                .resolveViewVector(entity, partialTick, minecraft.gameRenderer.mainCamera())
                 .ifPresent(callback::setReturnValue);
     }
 }

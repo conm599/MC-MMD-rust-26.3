@@ -73,6 +73,7 @@ public abstract class AbstractMmdSkinConfig implements ConfigManager.IConfigProv
     @Override public float getRagdollDeathAnimSeconds() { return data.ragdollDeathAnimSeconds; }
     @Override public int getRagdollPhysicsKeepSeconds() { return data.ragdollPhysicsKeepSeconds; }
     @Override public boolean isRagdollRandomPoseEnabled() { return data.ragdollRandomPoseEnabled; }
+    @Override public boolean isRagdollAutoFreezeAndLodEnabled() { return data.ragdollAutoFreezeAndLodEnabled; }
     @Override public boolean isDebugHudEnabled() { return data.debugHudEnabled; }
     @Override public int getTextureCacheBudgetMB() { return data.textureCacheBudgetMB; }
     @Override public String getMobModelReplacement(String entityTypeId) {

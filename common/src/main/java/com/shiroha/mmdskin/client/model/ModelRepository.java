@@ -164,12 +164,20 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
     }
 
     public void evictUnused(int maximumLoaded) {
-        int overflow = loadedCount() - Math.max(0, maximumLoaded);
+        // 尸体模型归 RagdollManager 自己的 maxCorpses 与保留策略独立管理，
+        // 不能把尸体名额算进玩家/实体模型池，否则场上满 20 个尸体时会把活人玩家模型踢出池子导致退回原版角色。
+        long activeNonCorpse = entries.entrySet().stream()
+                .filter(entry -> entry.getValue().instance != null && !isCorpseKey(entry.getKey()))
+                .count();
+        int overflow = (int) activeNonCorpse - Math.max(0, maximumLoaded);
         if (overflow <= 0) {
             return;
         }
         ArrayList<Map.Entry<ModelKey, Entry>> candidates = new ArrayList<>(entries.entrySet());
-        candidates.removeIf(candidate -> candidate.getValue().instance == null || candidate.getValue().leases.get() != 0);
+        candidates.removeIf(candidate ->
+                candidate.getValue().instance == null
+                        || candidate.getValue().leases.get() != 0
+                        || isCorpseKey(candidate.getKey()));
         candidates.sort(Comparator.comparingLong(candidate -> candidate.getValue().lastAccessMillis));
         for (int i = 0; i < Math.min(overflow, candidates.size()); i++) {
             Map.Entry<ModelKey, Entry> candidate = candidates.get(i);
@@ -177,6 +185,10 @@ public final class ModelRepository implements ModelLoadMetricsPort, AutoCloseabl
                 disposeEntry(candidate.getValue());
             }
         }
+    }
+
+    private static boolean isCorpseKey(ModelKey key) {
+        return key != null && key.ownerId() != null && key.ownerId().startsWith("corpse:");
     }
 
     private void startLoadIfAllowed(ModelKey key, Entry entry) {

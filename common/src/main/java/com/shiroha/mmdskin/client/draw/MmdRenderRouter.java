@@ -11,6 +11,7 @@ import com.shiroha.mmdskin.client.model.ModelKey;
 import com.shiroha.mmdskin.compat.iris.IrisCompatibility;
 import com.shiroha.mmdskin.config.ConfigManager;
 import com.shiroha.mmdskin.player.ragdoll.RagdollManager;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import org.joml.Matrix4f;
@@ -81,9 +82,9 @@ public final class MmdRenderRouter {
             if (isInventory && snapshot.context() != MmdRenderSnapshot.Context.INVENTORY) {
                 snapshot = snapshot.withContext(MmdRenderSnapshot.Context.INVENTORY);
             }
-            // 物理 LOD：仅世界路径生效，物品栏不覆盖世界实体的物理 LOD 状态。
+            // 物理 LOD + 每帧最大物理模型数预算（本地活人玩家始终优先获得配额）。
             if (!isInventory) {
-                applyPhysicsLod(model, snapshot.cameraDistanceSquared());
+                applyPhysicsLod(runtime, model, snapshot);
             }
             // 动画 LOD 只在世界上下文开启：物品栏预览是近距离特写，
             // 按世界相机距离降频会让预览看起来一顿一顿的。
@@ -141,12 +142,21 @@ public final class MmdRenderRouter {
      *
      * <p>只在实体路径调用：尸体路径有自己的冻结/启物理逻辑，两边同时写会打架。
      */
-    private static void applyPhysicsLod(MmdModelInstance model, double cameraDistanceSquared) {
+    private static void applyPhysicsLod(MmdClientRenderRuntime runtime,
+                                        MmdModelInstance model,
+                                        MmdRenderSnapshot snapshot) {
         float maxDistance = ConfigManager.getPhysicsLodMaxDistance();
+        double distanceSquared = snapshot.cameraDistanceSquared();
         // maxDistance <= 0 = 不做 LOD：物理保持开启（也用于把之前被关掉的模型恢复回来）。
         boolean withinRange = maxDistance <= 0.0F
-                || cameraDistanceSquared <= (double) maxDistance * maxDistance;
-        model.setPhysicsEnabled(withinRange);
+                || distanceSquared <= (double) maxDistance * maxDistance;
+        var localPlayer = Minecraft.getInstance().player;
+        boolean isLocalPlayer = localPlayer != null && localPlayer.getUUID().equals(snapshot.entityId());
+        if (withinRange) {
+            runtime.physicsBudget().record(model.modelInstanceId(), distanceSquared, isLocalPlayer);
+        }
+        boolean allowed = withinRange && (isLocalPlayer || runtime.physicsBudget().isAllowed(model.modelInstanceId()));
+        model.setPhysicsEnabled(allowed);
     }
 
     private static PipelineVariant choosePipeline(MmdRenderSnapshot snapshot) {

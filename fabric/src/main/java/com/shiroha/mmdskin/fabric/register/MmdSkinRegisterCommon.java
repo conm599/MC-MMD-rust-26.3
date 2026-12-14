@@ -144,6 +144,22 @@ public class MmdSkinRegisterCommon {
                 return;
             }
 
+            if (opCode == NetworkOpCode.DEBUG_SELF_KILL) {
+                net.minecraft.server.MinecraftServer server = context.server();
+                server.execute(() -> {
+                    if (player.hasDisconnected() || !player.isAlive()) {
+                        return;
+                    }
+                    if (!server.isSingleplayer() && !player.canUseGameMasterBlocks()) {
+                        return;
+                    }
+                    if (player.level() instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+                        player.kill(serverLevel);
+                    }
+                });
+                return;
+            }
+
             // 分发相关的操作码必须早退：它们是"服务器 → 某个客户端"的定向消息，
             // 不能落到下面的广播分支被群发给所有其他玩家。
             if (NetworkOpCode.isDistribution(opCode)) {

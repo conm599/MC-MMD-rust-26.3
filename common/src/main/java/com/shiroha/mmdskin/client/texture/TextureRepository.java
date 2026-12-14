@@ -79,6 +79,14 @@ public final class TextureRepository implements TextureMetricsPort, AutoCloseabl
         return acquire(TextureKey.resolve(modelDirectory, textureReference));
     }
 
+    public Optional<TextureKey> resolveKey(long modelHandle, int textureIndex) {
+        if (modelHandle <= 0L || textureIndex < 0) {
+            return Optional.empty();
+        }
+        return Objects.requireNonNull(
+                pathResolver.resolve(modelHandle, textureIndex), "texture path resolver returned null");
+    }
+
     public Optional<TextureLease> acquire(long modelHandle, int textureIndex) {
         if (modelHandle <= 0L) {
             throw new IllegalArgumentException("modelHandle must be positive");
@@ -86,8 +94,7 @@ public final class TextureRepository implements TextureMetricsPort, AutoCloseabl
         if (textureIndex < 0) {
             throw new IllegalArgumentException("textureIndex must be non-negative");
         }
-        Optional<TextureKey> resolved = Objects.requireNonNull(
-                pathResolver.resolve(modelHandle, textureIndex), "texture path resolver returned null");
+        Optional<TextureKey> resolved = resolveKey(modelHandle, textureIndex);
         return resolved.flatMap(this::acquire);
     }
 

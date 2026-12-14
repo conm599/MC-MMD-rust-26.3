@@ -597,6 +597,24 @@ impl MmdRagdoll {
         &self.ragdoll_bone_indices
     }
 
+    /// 检查所有刚体是否均已静止落定，供管理器提前休眠冻结以节省多尸体场景 CPU
+    pub fn is_settled(&self) -> bool {
+        for b in &self.bodies {
+            let Some(ref body) = b.bullet_body else {
+                continue;
+            };
+            let v = body.get_linear_velocity();
+            let w = body.get_angular_velocity();
+            if !v.is_finite() || !w.is_finite() {
+                continue;
+            }
+            if v.length_squared() >= 0.04 || w.length_squared() >= 0.04 {
+                return false;
+            }
+        }
+        true
+    }
+
     /// 调试信息（JSON）
     pub fn debug_info(&self) -> String {
         let bodies: Vec<String> = self

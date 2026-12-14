@@ -19,7 +19,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 public class ConfigData {
-    public static final int CURRENT_SCHEMA_VERSION = 3;
+    public static final int CURRENT_SCHEMA_VERSION = 4;
     private static final Logger LOGGER = LogManager.getLogger();
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
@@ -104,11 +104,15 @@ public class ConfigData {
     public boolean hideDeathPoof = true;
     public boolean hijackDeathScreen = true;
     public float ragdollDeathAnimSeconds = 0.0f;
-    public int ragdollPhysicsKeepSeconds = 60;
+    public int ragdollPhysicsKeepSeconds = 5;
     public boolean ragdollRandomPoseEnabled = true;
+    /** 尸体静止后提前自动冻结物理，并启用布娃娃后的动画降频 LOD（默认关闭：省性能但可能影响细节表现）。 */
+    public boolean ragdollAutoFreezeAndLodEnabled = false;
 
     public int textureCacheBudgetMB = 256;
     public boolean debugHudEnabled = false;
+    /** 临时调试项：保存设置时若 > 0，触发一次连续死亡压测后自动归零。 */
+    public int debugRapidDeathCount = 0;
 
     public boolean vrEnabled = false;
     public float vrArmIKStrength = 1.0f;
@@ -235,7 +239,7 @@ public class ConfigData {
         ragdollDeathAnimSeconds = Float.isFinite(ragdollDeathAnimSeconds)
                 ? clamp(ragdollDeathAnimSeconds, 0.0f, 5.0f)
                 : 0.0f;
-        ragdollPhysicsKeepSeconds = Math.max(0, Math.min(3600, ragdollPhysicsKeepSeconds));
+        ragdollPhysicsKeepSeconds = Math.max(5, Math.min(3600, ragdollPhysicsKeepSeconds));
         vrArmIKStrength = !Float.isFinite(vrArmIKStrength) ? 1.0f : clamp(vrArmIKStrength, 0.0f, 1.0f);
     }
 
@@ -286,6 +290,16 @@ public class ConfigData {
         }
         if (!root.has("modelHeightArmReachEnabled")) {
             root.addProperty("modelHeightArmReachEnabled", false);
+            changed = true;
+        }
+        if (!root.has("ragdollAutoFreezeAndLodEnabled")) {
+            root.addProperty("ragdollAutoFreezeAndLodEnabled", false);
+            changed = true;
+        }
+        if (previousVersion < 4 && (!root.has("ragdollPhysicsKeepSeconds")
+                || root.get("ragdollPhysicsKeepSeconds").getAsInt() == 60
+                || root.get("ragdollPhysicsKeepSeconds").getAsInt() < 5)) {
+            root.addProperty("ragdollPhysicsKeepSeconds", 5);
             changed = true;
         }
         changed |= root.remove("gpuMorphEnabled") != null;

@@ -4,7 +4,9 @@
   "package": "com.shiroha.mmdskin.mixin.neoforge",
   "plugin": "com.shiroha.mmdskin.mixin.neoforge.compat.MmdNeoForgeMixinPlugin",
   "compatibilityLevel": "JAVA_25",
-  "mixins": [],
+  "mixins": [
+    "LivingEntityDimensionsMixin"
+  ],
   "client": [
     "CameraMixin",
     "DeathScreenMixin",
@@ -23,7 +25,8 @@
     "MouseHandlerMixin",
     "NeoForgeEntityBaseRenderMixin",
     "compat.VivecraftVRArmHelperMixin",
-    "GuiEntityRendererMixin"
+    "GuiEntityRendererMixin",
+    "PictureInPictureRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 1

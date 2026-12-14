@@ -100,6 +100,8 @@ final class NativeBindings {
 
     static native boolean RagdollIsActive(long modelHandle);
 
+    static native boolean RagdollIsSettled(long modelHandle);
+
     static native String RagdollGetDebugInfo(long modelHandle);
 
     static native boolean RagdollGetCenterOffset(long modelHandle, float[] out3);

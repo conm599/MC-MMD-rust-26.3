@@ -13,6 +13,8 @@ public final class NetworkOpCode {
     public static final int BONE_SYNC = 12;
     /** C↔S：有效视点高度与臂长倍率同步（格式："viewpointHeight|reachMultiplier" 或 "reset"）。 */
     public static final int VIEWPOINT_SYNC = 13;
+    /** C→S：调试连续死亡压测自杀请求（仅单机房主或具备管理员权限时服务端放行）。 */
+    public static final int DEBUG_SELF_KILL = 14;
 
     // ===== 模型分发（房主主动授权后，服务器把模型文件分发给客户端） =====
     /** S→C：可分发模型清单。 */

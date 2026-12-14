@@ -5,13 +5,21 @@ import com.shiroha.mmdskin.MmdSkin;
 import com.shiroha.mmdskin.distrib.ModelDistributionService;
 import com.shiroha.mmdskin.neoforge.network.MmdSkinPayload;
 import com.shiroha.mmdskin.neoforge.stage.NeoForgeStageSessionRegistry;
+import com.shiroha.mmdskin.player.sync.ViewpointSyncState;
 import com.shiroha.mmdskin.ui.network.NetworkOpCode;
 import com.shiroha.mmdskin.ui.network.ServerModelRegistry;
 
 import java.util.UUID;
 
+import net.minecraft.core.Holder;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -33,6 +41,10 @@ import org.apache.logging.log4j.Logger;
  */
 public class MmdSkinRegisterCommon {
     private static final Logger logger = LogManager.getLogger();
+    private static final Identifier BLOCK_REACH_MODIFIER_ID =
+            Identifier.fromNamespaceAndPath("mmdskin", "model_arm_block_reach");
+    private static final Identifier ENTITY_REACH_MODIFIER_ID =
+            Identifier.fromNamespaceAndPath("mmdskin", "model_arm_entity_reach");
 
     /**
      * 推送可分发模型清单给玩家。
@@ -149,11 +161,49 @@ public class MmdSkinRegisterCommon {
             return;
         }
 
+        if (opCode == NetworkOpCode.VIEWPOINT_SYNC) {
+            ViewpointSyncState.SyncSpec spec =
+                    ViewpointSyncState.parseSyncPayload(payload.stringArg());
+            if (spec != null) {
+                context.enqueueWork(() -> {
+                    if (player.hasDisconnected()) {
+                        return;
+                    }
+                    applyPlayerViewpointSync(player, spec);
+                    String ackPayload = spec.reset()
+                            ? ViewpointSyncState.RESET_PAYLOAD
+                            : ViewpointSyncState.encodeSyncPayload(
+                                    spec.viewpointHeight(), spec.reachMultiplier());
+                    PacketDistributor.sendToPlayer(player,
+                            MmdSkinPayload.createString(NetworkOpCode.VIEWPOINT_SYNC, realUUID, ackPayload));
+                });
+            }
+            return;
+        }
+
         if (opCode == NetworkOpCode.STAGE_MULTI) {
             String stagePayload = payload.stringArg();
             if (stagePayload != null && !stagePayload.isEmpty()) {
                 context.enqueueWork(() ->
                         NeoForgeStageSessionRegistry.getInstance().handlePacket(player.level().getServer(), player, stagePayload));
+            }
+            return;
+        }
+
+        if (opCode == NetworkOpCode.DEBUG_SELF_KILL) {
+            MinecraftServer server = player.level().getServer();
+            if (server != null) {
+                context.enqueueWork(() -> {
+                    if (player.hasDisconnected() || !player.isAlive()) {
+                        return;
+                    }
+                    if (!server.isSingleplayer() && !player.canUseGameMasterBlocks()) {
+                        return;
+                    }
+                    if (player.level() instanceof ServerLevel serverLevel) {
+                        player.kill(serverLevel);
+                    }
+                });
             }
             return;
         }
@@ -192,9 +242,57 @@ public class MmdSkinRegisterCommon {
 
     private static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player && player.level().getServer() != null) {
+            resetPlayerViewpointAttributes(player);
             ServerModelRegistry.onPlayerLeave(player.getUUID());
             ModelDistributionService.onPlayerLeave(player.getUUID());
             NeoForgeStageSessionRegistry.getInstance().onPlayerDisconnect(player.level().getServer(), player);
+        }
+    }
+
+    private static void applyPlayerViewpointSync(ServerPlayer player, ViewpointSyncState.SyncSpec spec) {
+        if (player == null || spec == null) {
+            return;
+        }
+        if (spec.reset()) {
+            resetPlayerViewpointAttributes(player);
+            return;
+        }
+        ViewpointSyncState.setServerViewpointHeight(player.getUUID(), spec.viewpointHeight());
+        player.refreshDimensions();
+
+        double reachAmount = spec.reachMultiplier() - 1.0D;
+        updateTransientMultiplier(player, Attributes.BLOCK_INTERACTION_RANGE, BLOCK_REACH_MODIFIER_ID, reachAmount);
+        updateTransientMultiplier(player, Attributes.ENTITY_INTERACTION_RANGE, ENTITY_REACH_MODIFIER_ID, reachAmount);
+    }
+
+    private static void resetPlayerViewpointAttributes(ServerPlayer player) {
+        if (player == null) {
+            return;
+        }
+        ViewpointSyncState.clearServerViewpointHeight(player.getUUID());
+        player.refreshDimensions();
+        removeModifier(player, Attributes.BLOCK_INTERACTION_RANGE, BLOCK_REACH_MODIFIER_ID);
+        removeModifier(player, Attributes.ENTITY_INTERACTION_RANGE, ENTITY_REACH_MODIFIER_ID);
+    }
+
+    private static void updateTransientMultiplier(ServerPlayer player, Holder<Attribute> attribute,
+                                                  Identifier modifierId, double multipliedBaseAmount) {
+        AttributeInstance instance = player.getAttribute(attribute);
+        if (instance == null) {
+            return;
+        }
+        if (!Double.isFinite(multipliedBaseAmount) || Math.abs(multipliedBaseAmount) < 1.0E-4D) {
+            instance.removeModifier(modifierId);
+            return;
+        }
+        instance.addOrUpdateTransientModifier(new AttributeModifier(
+                modifierId, multipliedBaseAmount, AttributeModifier.Operation.ADD_MULTIPLIED_BASE));
+    }
+
+    private static void removeModifier(ServerPlayer player, Holder<Attribute> attribute, Identifier modifierId) {
+        AttributeInstance instance = player.getAttribute(attribute);
+        if (instance != null) {
+            instance.removeModifier(modifierId);
         }
     }
 
