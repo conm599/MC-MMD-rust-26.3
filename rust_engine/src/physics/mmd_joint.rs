@@ -137,8 +137,9 @@ impl MmdJointData {
         let Some(ref c) = self.constraint else {
             return;
         };
-        c.use_frame_offset(soft_solver);
-        let stop_cfm = if soft_solver { 0.005 } else { 0.0 };
+        // 统一开启 frame offset 并初始化当前静态平衡点，避免大摆角欧拉分解分支锁死导致裙摆停步后无法回弹
+        c.use_frame_offset(true);
+        let stop_cfm = if soft_solver { 0.005 } else { 0.003 };
         for axis in 0..3 {
             c.set_param(BT_CONSTRAINT_STOP_ERP, 0.50, axis);
             c.set_param(BT_CONSTRAINT_STOP_CFM, stop_cfm, axis);
@@ -162,9 +163,7 @@ impl MmdJointData {
                 c.enable_spring(i as i32 + 3, false);
             }
         }
-        if soft_solver {
-            c.set_equilibrium_point();
-        }
+        c.set_equilibrium_point();
     }
 
     /// 按当前真实物理步长、迭代次数与用户自定义的蓬松度基准偏移归一化 Bullet 6DOF 限位 ERP 与弹簧阻尼：
