@@ -205,32 +205,6 @@ jobs:
           name: native-linux-riscv64
           path: rust_engine/target/riscv64gc-unknown-linux-gnu/release/libmmd_engine.so
 
-  build-rust-macos-x64:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      # Rust 工具链固定版本，不用 @stable：
-      # vendored 的 deps/mmd-rs 顶部有 `#![deny(warnings)]`，Rust 新版本随便加一条
-      # deprecation 警告就能让整个构建失败 —— rustc 1.99.1 就把 `use std::usize`
-      # 判为 deprecated，实际已经踩过一次。固定版本同时保证发布用的原生库可复现。
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.99.1
-          targets: x86_64-apple-darwin
-
-      - name: Build macOS x64 dylib
-        run: cargo build --release --manifest-path rust_engine/Cargo.toml --target x86_64-apple-darwin
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-macos-x64
-          path: rust_engine/target/x86_64-apple-darwin/release/libmmd_engine.dylib
-
   build-rust-macos-arm64:
     runs-on: macos-latest
     steps:
@@ -246,16 +220,25 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: 1.99.1
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Build macOS ARM64 dylib
         run: cargo build --release --manifest-path rust_engine/Cargo.toml --target aarch64-apple-darwin
 
-      - name: Upload artifact
+      - name: Build macOS x64 dylib (cross-compiled on ARM64)
+        run: cargo build --release --manifest-path rust_engine/Cargo.toml --target x86_64-apple-darwin
+
+      - name: Upload macOS ARM64 artifact
         uses: actions/upload-artifact@v4
         with:
           name: native-macos-arm64
           path: rust_engine/target/aarch64-apple-darwin/release/libmmd_engine.dylib
+
+      - name: Upload macOS x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-macos-x64
+          path: rust_engine/target/x86_64-apple-darwin/release/libmmd_engine.dylib
 
   build-rust-android-arm64:
     runs-on: ubuntu-latest
@@ -400,7 +383,7 @@ jobs:
 
 
   build-java-universal:
-    needs: [build-rust-windows-x64, build-rust-windows-arm64, build-rust-linux-x64, build-rust-linux-arm64, build-rust-linux-loongarch64, build-rust-linux-riscv64, build-rust-macos-x64, build-rust-macos-arm64, build-rust-android-arm64, build-rust-android-amd64]
+    needs: [build-rust-windows-x64, build-rust-windows-arm64, build-rust-linux-x64, build-rust-linux-arm64, build-rust-linux-loongarch64, build-rust-linux-riscv64, build-rust-macos-arm64, build-rust-android-arm64, build-rust-android-amd64]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -494,7 +477,7 @@ jobs:
 
   # ==================== 统一发布 ====================
   release:
-    needs: [build-rust-windows-x64, build-rust-windows-arm64, build-rust-linux-x64, build-rust-linux-arm64, build-rust-macos-x64, build-rust-macos-arm64, build-rust-android-arm64, build-rust-android-amd64, build-rust-linux-loongarch64, build-rust-linux-riscv64, build-java, build-java-universal]
+    needs: [build-rust-windows-x64, build-rust-windows-arm64, build-rust-linux-x64, build-rust-linux-arm64, build-rust-macos-arm64, build-rust-android-arm64, build-rust-android-amd64, build-rust-linux-loongarch64, build-rust-linux-riscv64, build-java, build-java-universal]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
