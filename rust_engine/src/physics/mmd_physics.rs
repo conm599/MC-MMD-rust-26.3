@@ -630,6 +630,15 @@ impl MMDPhysics {
             if solver_changed {
                 self.last_soft_solver_enabled = config.soft_solver_enabled;
             }
+            if baseline_changed || solver_changed {
+                for rb_data in &self.rigid_bodies {
+                    if rb_data.physics_mode != PhysicsMode::FollowBone {
+                        if let Some(ref body) = rb_data.bullet_body {
+                            body.force_activation_state(super::bullet_ffi::DISABLE_DEACTIVATION);
+                        }
+                    }
+                }
+            }
             self.idle_settled_seconds = 0.0;
         }
         if config.idle_stabilize_enabled && self.idle_settled_seconds >= 0.25 {
@@ -685,6 +694,48 @@ impl MMDPhysics {
         }
         self.sync_collision_filter_if_needed(config);
 
+        let max_step_dt = 1.0 / safe_fps;
+        let substeps = ((dt / max_step_dt).ceil() as i32).clamp(1, safe_max_substeps);
+        let sub_dt = dt / (substeps as f32);
+        let effective_fps = (1.0 / sub_dt).clamp(15.0, 240.0);
+
+        // 注意：必须在静止休眠早退之前同步求解器模式、帧率与蓬松度基准偏移，
+        // 否则玩家站立不动进设置调整滑块后，物理引擎不会从静止状态唤醒刷新。
+        let solver_changed = config.soft_solver_enabled != self.last_soft_solver_enabled;
+        let baseline_changed =
+            (config.spring_baseline_offset - self.last_spring_baseline_offset).abs() > 0.1;
+        if solver_changed || baseline_changed || (effective_fps - self.last_effective_fps).abs() > 0.5
+        {
+            self.last_effective_fps = effective_fps;
+            self.last_spring_baseline_offset = config.spring_baseline_offset;
+            let iters =
+                Self::apply_solver_mode(&self.world, config.soft_solver_enabled, effective_fps);
+            for joint in &self.joints {
+                if solver_changed {
+                    joint.apply_solver_mode(config.soft_solver_enabled);
+                }
+                joint.apply_step_damping(
+                    config.soft_solver_enabled,
+                    effective_fps,
+                    iters,
+                    config.spring_baseline_offset,
+                );
+            }
+            if solver_changed {
+                self.last_soft_solver_enabled = config.soft_solver_enabled;
+            }
+            if baseline_changed || solver_changed {
+                self.idle_settled_seconds = 0.0;
+                for rb_data in &self.rigid_bodies {
+                    if rb_data.physics_mode != PhysicsMode::FollowBone {
+                        if let Some(ref body) = rb_data.bullet_body {
+                            body.force_activation_state(super::bullet_ffi::DISABLE_DEACTIVATION);
+                        }
+                    }
+                }
+            }
+        }
+
         let curr_pos = model_transform.w_axis.truncate();
         let model_velocity = if curr_pos.is_finite() {
             let v = if let Some(prev_pos) = self.prev_model_position {
@@ -714,39 +765,6 @@ impl MMDPhysics {
             self.prev_bone_transforms.clear();
             self.prev_bone_transforms.extend_from_slice(bone_transforms);
             return;
-        }
-
-        let max_step_dt = 1.0 / safe_fps;
-        let substeps = ((dt / max_step_dt).ceil() as i32).clamp(1, safe_max_substeps);
-        let sub_dt = dt / (substeps as f32);
-        let effective_fps = (1.0 / sub_dt).clamp(15.0, 240.0);
-
-        let solver_changed = config.soft_solver_enabled != self.last_soft_solver_enabled;
-        let baseline_changed =
-            (config.spring_baseline_offset - self.last_spring_baseline_offset).abs() > 0.1;
-        if solver_changed || baseline_changed || (effective_fps - self.last_effective_fps).abs() > 0.5
-        {
-            self.last_effective_fps = effective_fps;
-            self.last_spring_baseline_offset = config.spring_baseline_offset;
-            let iters =
-                Self::apply_solver_mode(&self.world, config.soft_solver_enabled, effective_fps);
-            for joint in &self.joints {
-                if solver_changed {
-                    joint.apply_solver_mode(config.soft_solver_enabled);
-                }
-                joint.apply_step_damping(
-                    config.soft_solver_enabled,
-                    effective_fps,
-                    iters,
-                    config.spring_baseline_offset,
-                );
-            }
-            if solver_changed {
-                self.last_soft_solver_enabled = config.soft_solver_enabled;
-            }
-            if baseline_changed || solver_changed {
-                self.idle_settled_seconds = 0.0;
-            }
         }
 
         let can_interpolate =
@@ -2167,8 +2185,11 @@ mod tests {
         assert!(!is_micro_delta(&a, &swing));
     }
 
+    static TEST_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn proxy_colliders_include_foot_and_block_cloth_without_deforming_rest_pose() {
+        let _guard = TEST_CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved_cfg = crate::physics::config::get_config();
         let mut cfg = saved_cfg.clone();
         cfg.enabled = true;
@@ -2294,6 +2315,7 @@ mod tests {
 
     #[test]
     fn test_low_physics_fps_dynamic_sync_and_solver_stability() {
+        let _guard = TEST_CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved_cfg = crate::physics::config::get_config();
         let mut cfg = saved_cfg.clone();
         cfg.enabled = true;
@@ -2393,6 +2415,18 @@ mod tests {
         assert!((physics.fps - 60.0).abs() < 1e-3);
         assert_eq!(physics.max_substep_count, 8);
         assert!((physics.last_gravity_y - (-49.0)).abs() < 1e-3);
+
+        // 验证静止休眠（idle_settled_seconds >= 0.25）时修改 spring_baseline_offset 会立即唤醒物理
+        cfg.idle_stabilize_enabled = true;
+        physics.idle_settled_seconds = 1.0;
+        cfg.spring_baseline_offset = -45.0;
+        physics.step_physics_with_bones(&bone_transforms, &bone_manager, 1.0 / 60.0, Mat4::IDENTITY, &cfg);
+        assert!(
+            physics.idle_settled_seconds < 0.25,
+            "修改 spring_baseline_offset 后应立即唤醒静止休眠物理，当前={}",
+            physics.idle_settled_seconds
+        );
+        assert!((physics.last_spring_baseline_offset - (-45.0)).abs() < 1e-3);
 
         crate::physics::config::set_config(saved_cfg);
     }
