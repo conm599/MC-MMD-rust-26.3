@@ -1868,12 +1868,12 @@ impl MMDPhysics {
             let t = ((p - a_rest).dot(ab) / ab_len_sq).clamp(0.0, 1.0);
             let dist = p.distance(a_rest + ab * t);
             let dyn_r = meta.bullet_half_extent.min(meta.radius);
-            if dist > dyn_r + 0.06 * scale {
-                let margin_r = (dist - dyn_r - 0.015).max(0.14 * scale);
+            if dist > dyn_r + 0.04 * scale {
+                let margin_r = (dist - dyn_r - 0.015).max(0.06 * scale);
                 safe_r = safe_r.min(margin_r);
             }
         }
-        safe_r.max(0.10 * scale)
+        safe_r.max(0.06 * scale)
     }
 
     fn apply_solver_mode(world: &BulletWorld, soft_solver: bool, physics_fps: f32) -> i32 {
@@ -1888,8 +1888,8 @@ impl MMDPhysics {
             world.set_solver_params(iters, 0.0005, 0.15);
             iters
         } else {
-            // 低物理帧率（如 30 FPS，fixed_dt 翻倍）下仅 10 次迭代无法收敛 12 节以上长裙链，按步长比补偿迭代次数
-            let iters = ((10.0 * low_fps_ratio.powf(1.5)).round() as i32).max(10);
+            // 低物理帧率下按步长比补偿迭代次数；默认 16 次迭代兼顾闭合裙环左右对称收敛与性能
+            let iters = ((16.0 * low_fps_ratio.powf(1.25)).round() as i32).max(16);
             world.set_solver_params(iters, 0.0, 0.2);
             iters
         }
@@ -2445,6 +2445,101 @@ mod tests {
             physics.idle_settled_seconds
         );
         assert!((physics.last_spring_baseline_offset - (-45.0)).abs() < 1e-3);
+
+        // 验证极端高重（mass=50）+ 静态锁死关节（pmin=pmax=0, rmin=rmax=0）在 -45 蓬松偏移下也不会垂直松脱
+        let locked_rbs = vec![
+            mmd::pmx::rigid_body::RigidBody {
+                local_name: "torso".to_string(),
+                universal_name: String::new(),
+                bone_index: 0,
+                group: 0,
+                un_collision_group_flag: 0xFFFF,
+                shape: mmd::pmx::rigid_body::RigidBodyShape::Sphere,
+                size: [0.4, 0.4, 0.4],
+                position: [0.0, 10.0, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                mass: 0.0,
+                move_attenuation: 0.0,
+                rotation_attenuation: 0.0,
+                repulsion: 0.0,
+                friction: 0.5,
+                mode: mmd::pmx::rigid_body::RigidBodyMode::Static,
+            },
+            mmd::pmx::rigid_body::RigidBody {
+                local_name: "locked_collar".to_string(),
+                universal_name: String::new(),
+                bone_index: 1,
+                group: 1,
+                un_collision_group_flag: 0xFFFF,
+                shape: mmd::pmx::rigid_body::RigidBodyShape::Sphere,
+                size: [0.25, 0.25, 0.25],
+                position: [0.0, 8.5, -1.3],
+                rotation: [0.0, 0.0, 0.0],
+                mass: 50.0,
+                move_attenuation: 0.9,
+                rotation_attenuation: 0.9,
+                repulsion: 0.0,
+                friction: 0.3,
+                mode: mmd::pmx::rigid_body::RigidBodyMode::Dynamic,
+            },
+        ];
+        let locked_joints = vec![mmd::pmx::joint::Joint {
+            local_name: "locked_anchor".to_string(),
+            universal_name: String::new(),
+            type_: mmd::pmx::joint::JointType::Spring6DOF,
+            rigid_body_a_index: 0,
+            rigid_body_b_index: 1,
+            position: [0.0, 9.2, -1.3],
+            rotation: [0.0, 0.0, 0.0],
+            position_min: [0.0, 0.0, 0.0],
+            position_max: [0.0, 0.0, 0.0],
+            rotation_min: [0.0, 0.0, 0.0],
+            rotation_max: [0.0, 0.0, 0.0],
+            position_spring: [0.0, 0.0, 0.0],
+            rotation_spring: [0.0, 0.0, 0.0],
+        }];
+        let locked_bt = vec![
+            Mat4::from_translation(Vec3::new(0.0, 10.0, 0.0)),
+            Mat4::from_translation(Vec3::new(0.0, 8.5, 1.3)),
+        ];
+        let mut locked_bm = BoneManager::new();
+        for (name, p_idx, pos) in [
+            ("下半身", -1, Vec3::new(0.0, 10.0, 0.0)),
+            ("collar", 0, Vec3::new(0.0, 8.5, 1.3)),
+        ] {
+            let mut b = BoneLink::new(name.to_string());
+            b.parent_index = p_idx;
+            b.initial_position = pos;
+            locked_bm.add_link(b);
+        }
+        locked_bm.build_hierarchy();
+        locked_bm.update_transforms(false);
+        let mut locked_ph = MMDPhysics::new().expect("create locked physics");
+        locked_ph.build_physics(&locked_rbs, &locked_joints, &locked_bt);
+        locked_ph.initialize(&locked_bt);
+        cfg.soft_solver_enabled = false;
+        cfg.idle_stabilize_enabled = false;
+        cfg.spring_baseline_offset = -45.0;
+        for _ in 0..60 {
+            locked_ph.step_physics_with_bones(
+                &locked_bt,
+                &locked_bm,
+                1.0 / 60.0,
+                Mat4::IDENTITY,
+                &cfg,
+            );
+        }
+        let locked_y = locked_ph.rigid_bodies[1]
+            .bullet_body
+            .as_ref()
+            .unwrap()
+            .get_transform()
+            .w_axis
+            .y;
+        assert!(
+            (locked_y - 8.5).abs() < 0.08,
+            "静态锁死锚点在 -45 偏移下不应垂直拉扯下垂，期望≈8.5，实测={locked_y}"
+        );
 
         crate::physics::config::set_config(saved_cfg);
     }

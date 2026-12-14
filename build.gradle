@@ -22,7 +22,7 @@ allprojects {
 	apply plugin: 'java'
 
 	group = maven_group
-	version = '1.0.11-26.2'
+	version = '1.0.12-26.2'
 
 	repositories {
 		maven { url = 'https://maven.fabricmc.net/' }
