@@ -56,7 +56,7 @@ impl Default for PhysicsConfig {
             kinematic_filter: true,
             debug_log: false,
             arm_avoidance_enabled: false,
-            arm_avoidance_distance: 0.12,
+            arm_avoidance_distance: 0.6,
             cloth_leg_collision_enabled: false,
             idle_stabilize_enabled: true,
             global_collision_enabled: true,
