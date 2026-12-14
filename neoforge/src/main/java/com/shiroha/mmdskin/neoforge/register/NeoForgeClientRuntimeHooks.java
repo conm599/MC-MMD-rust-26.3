@@ -1,6 +1,7 @@
 /** 文件职责：承接 NeoForge 客户端事件并执行运行时钩子。 */
 package com.shiroha.mmdskin.neoforge.register;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.shiroha.mmdskin.bonesync.BoneSyncManager;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.config.UIConstants;
@@ -109,6 +110,15 @@ final class NeoForgeClientRuntimeHooks {
 
     @SubscribeEvent
     public void onPlayerLoggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft != null && !RenderSystem.isOnRenderThread()) {
+            minecraft.execute(this::handlePlayerLoggedOut);
+            return;
+        }
+        handlePlayerLoggedOut();
+    }
+
+    private void handlePlayerLoggedOut() {
         RapidDeathTestController.getInstance().stop();
         MMDCameraController.getInstance().exitStageMode();
         MmdClientRenderRuntime.current().firstPerson().reset();

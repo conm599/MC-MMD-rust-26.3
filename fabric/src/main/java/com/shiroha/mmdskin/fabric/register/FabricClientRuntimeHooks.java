@@ -65,7 +65,7 @@ final class FabricClientRuntimeHooks {
     void register(Minecraft minecraft) {
         ClientTickEvents.END_CLIENT_TICK.register(client -> onClientTick(minecraft));
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> onJoin(client)));
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> onDisconnect());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(this::onDisconnect));
         // 26.3 的 HUD 拆成两阶段：注册期登记元素，渲染期元素自己抽取绘制状态。
         // addLast 落在原版字幕层（最后一个根层）末尾，等价于 1.21.5 的 HudRenderCallback：
         // 都在原版 HUD 全部画完之后绘制。

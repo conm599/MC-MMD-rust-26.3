@@ -1,6 +1,7 @@
 /* 文件职责：管理死亡布娃娃尸体的登记、模型接管、物理启停、保留策略与新管线提交。 */
 package com.shiroha.mmdskin.player.ragdoll;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.shiroha.mmdskin.bridge.NativePortAdapters;
 import com.shiroha.mmdskin.bridge.runtime.NativeRagdollPort;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
@@ -1163,14 +1164,6 @@ public final class RagdollManager {
 
     /** 断线 / 换世界清理。 */
     public void clearAll() {
-        boolean autoFreezeAndLodEnabled = ConfigManager.isRagdollAutoFreezeAndLodEnabled();
-        Minecraft minecraft = Minecraft.getInstance();
-        Camera camera = minecraft != null && minecraft.gameRenderer != null
-                ? minecraft.gameRenderer.mainCamera()
-                : null;
-        Vec3 lookVector = camera != null && camera.isInitialized()
-                ? Vec3.directionFromRotation(camera.xRot(), camera.yRot())
-                : null;
         for (Corpse corpse : corpses.values()) {
             releaseCorpse(corpse);
         }
@@ -1178,9 +1171,18 @@ public final class RagdollManager {
         corpseIdByEntity.clear();
         corpseIdByEntityId.clear();
         failedAttempts.clear();
-        // 断线点不在渲染过程中，队列立即清空
-        drainPendingModelDisposals();
-        restoreCamera(Minecraft.getInstance());
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || RenderSystem.isOnRenderThread()) {
+            // 已在渲染线程（帧间隙 / tick 阶段），可立即安全销毁 GPU 资源
+            drainPendingModelDisposals();
+            restoreCamera(minecraft);
+        } else {
+            // 若在网络线程等非渲染线程触发断线清理，切回渲染线程销毁 GPU 缓冲，防止 RenderSystem 跨线程崩溃
+            minecraft.execute(() -> {
+                drainPendingModelDisposals();
+                restoreCamera(minecraft);
+            });
+        }
     }
 
     private void evictOverflow() {
