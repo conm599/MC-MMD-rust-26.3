@@ -378,7 +378,7 @@ public final class ModConfigScreen {
                 Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance_distance"),
                 Math.round(data.physicsArmAvoidanceDistance * 100.0F),
                 -35, 80)
-            .setDefaultValue(5)
+            .setDefaultValue(12)
             .setTooltip(Component.translatable("gui.mmdskin.mod_settings.physics_arm_avoidance_distance.tooltip"))
             .setTextGetter(value -> Component.literal(String.format(Locale.ROOT, "%.2f", value.intValue() / 100.0F)))
             .setSaveConsumer(value -> data.physicsArmAvoidanceDistance = value.intValue() / 100.0F)
@@ -451,17 +451,8 @@ public final class ModConfigScreen {
             .setSaveConsumer(value -> data.debugHudEnabled = value)
             .build());
 
-        category.addEntry(entryBuilder
-            .startIntSlider(
-                Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count"),
-                data.debugRapidDeathCount, 0, 100)
-            .setDefaultValue(0)
-            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count.tooltip"))
-            .setTextGetter(value -> value.intValue() <= 0
-                ? Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count.off")
-                : Component.translatable("gui.mmdskin.mod_settings.debug_rapid_death_count.value", value))
-            .setSaveConsumer(value -> data.debugRapidDeathCount = Math.max(0, value))
-            .build());
+        // 连续死亡压测滑块在正式版设置界面隐藏，底层 RapidDeathTestController 与配置字段保留不动
+        // category.addEntry(...) debug_rapid_death_count
     }
 
     private static void buildVrCategory(ConfigBuilder builder, ConfigEntryBuilder entryBuilder, ConfigData data) {
@@ -553,7 +544,7 @@ public final class ModConfigScreen {
                 .startBooleanToggle(
                         Component.translatable("gui.mmdskin.mod_settings.ragdoll_random_pose"),
                         data.ragdollRandomPoseEnabled)
-                .setDefaultValue(true)
+                .setDefaultValue(false)
                 .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_random_pose.tooltip"))
                 .setSaveConsumer(value -> data.ragdollRandomPoseEnabled = value)
                 .build());

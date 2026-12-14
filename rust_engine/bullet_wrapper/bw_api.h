@@ -43,6 +43,15 @@ typedef struct BW_Constraint BW_Constraint;
 #define BW_CONSTRAINT_STOP_ERP 2
 #define BW_CONSTRAINT_STOP_CFM 3
 
+/* 刚体碰撞过滤标签（写入 btCollisionObject::userIndex） */
+#define BW_TAG_NONE        0x00
+#define BW_TAG_DYNAMIC     0x01
+#define BW_TAG_CLOTH       0x02
+#define BW_TAG_HEAD_ACC    0x04
+#define BW_TAG_PROXY_HEAD  0x10
+#define BW_TAG_PROXY_LEG   0x20
+#define BW_TAG_PROXY_TORSO 0x40
+
 /* ===== 刚体构建信息 ===== */
 typedef struct {
     float mass;
@@ -68,6 +77,12 @@ void bw_world_remove_rigid_body(BW_World* world, BW_RigidBody* rb);
 void bw_world_add_constraint(BW_World* world, BW_Constraint* c, bool disable_collision);
 void bw_world_remove_constraint(BW_World* world, BW_Constraint* c);
 void bw_world_set_kinematic_filter(BW_World* world, bool enabled);
+/* 同步运动学过滤 + 身体/裙腿代理胶囊碰撞开关，并即时刷新广相接触对 */
+void bw_world_set_collision_flags(
+    BW_World* world,
+    bool kinematic_filter,
+    bool global_collision,
+    bool cloth_leg_collision);
 /* 实时调节 Bullet 求解器迭代次数与全局柔度/ERP（用于标准默认/柔顺消抖双模式切换） */
 void bw_world_set_solver_params(BW_World* world, int num_iterations, float global_cfm, float erp);
 /* 地面等运动学刚体移动后，强制刷新 broadphase AABB 并唤醒动态刚体 */
@@ -96,6 +111,7 @@ void bw_rigid_body_set_restitution(BW_RigidBody* rb, float restitution);
 void bw_rigid_body_set_activation_state(BW_RigidBody* rb, int state);
 void bw_rigid_body_force_activation_state(BW_RigidBody* rb, int state);
 void bw_rigid_body_set_kinematic(BW_RigidBody* rb, bool kinematic);
+void bw_rigid_body_set_user_index(BW_RigidBody* rb, int index);
 float bw_rigid_body_get_mass(BW_RigidBody* rb);
 void bw_rigid_body_clear_forces(BW_RigidBody* rb);
 void bw_rigid_body_apply_central_force(BW_RigidBody* rb, float x, float y, float z);

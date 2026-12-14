@@ -149,7 +149,8 @@ impl MmdRigidBodyData {
             angular_damping: pmx_rb.rotation_attenuation,
             friction: pmx_rb.friction,
             restitution: pmx_rb.repulsion,
-            additional_damping: true,
+            // 关闭每子步固定扣 0.005 速度的 additional_damping，避免 120 FPS 下低速僵硬度比 30/60 FPS 高数倍
+            additional_damping: false,
             is_kinematic,
             disable_deactivation: true,
             no_contact_response: is_zero_volume,

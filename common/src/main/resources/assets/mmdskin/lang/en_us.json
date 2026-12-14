@@ -338,7 +338,7 @@
   "gui.mmdskin.mod_settings.ragdoll_enabled": "Enable ragdoll system",
   "gui.mmdskin.mod_settings.ragdoll_enabled.tooltip": "Spawns an independent MMD corpse model driven by physics ragdoll on death (requires an MMD-rendered model)",
   "gui.mmdskin.mod_settings.ragdoll_random_pose": "Randomize fall pose",
-  "gui.mmdskin.mod_settings.ragdoll_random_pose.tooltip": "Applies natural random fall direction and per-limb angular impulses on death so corpses don't collapse identically every time (on by default)",
+  "gui.mmdskin.mod_settings.ragdoll_random_pose.tooltip": "Applies natural random fall direction and per-limb angular impulses on death so corpses don't collapse identically every time (off by default)",
   "gui.mmdskin.mod_settings.ragdoll_auto_freeze_lod": "Ragdoll auto-freeze & animation LOD",
   "gui.mmdskin.mod_settings.ragdoll_auto_freeze_lod.tooltip": "Freezes settled corpse physics early and enables post-ragdoll animation LOD; boosts FPS with many corpses, but may lock poses early or skip motion detail (off by default)",
   "gui.mmdskin.mod_settings.ragdoll_keep_mode": "Corpse keep mode",

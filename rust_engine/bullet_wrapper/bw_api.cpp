@@ -88,20 +88,59 @@ static void bt_to_mat4(const btTransform& t, float* m) {
 
 /* ===== 物理世界 ===== */
 
-// 运动学-动态碰撞过滤回调（宽相阶段拦截，解决头发穿透胸部抖动）
-struct KinematicDynamicFilter : public btOverlapFilterCallback {
+// MMD 宽相碰撞过滤回调：
+// 1. 代理胶囊（躯干/头/腿脚）与目标动态刚体直接走内部标记匹配，绕过作者奇异 PMX 掩码且互不自撞；
+// 2. 原始 PMX 刚体继续严格遵守 group/mask 以及 kinematic_filter 开关。
+struct MMDCollisionFilter : public btOverlapFilterCallback {
+    bool kinematic_filter = false;
+    bool global_collision = false;
+    bool cloth_leg_collision = false;
+
     bool needBroadphaseCollision(btBroadphaseProxy* proxy0, btBroadphaseProxy* proxy1) const override {
+        auto* obj0 = static_cast<btCollisionObject*>(proxy0->m_clientObject);
+        auto* obj1 = static_cast<btCollisionObject*>(proxy1->m_clientObject);
+        if (!obj0 || !obj1) {
+            bool collides = (proxy0->m_collisionFilterGroup & proxy1->m_collisionFilterMask) != 0;
+            return collides && (proxy1->m_collisionFilterGroup & proxy0->m_collisionFilterMask) != 0;
+        }
+
+        const int raw0 = obj0->getUserIndex();
+        const int raw1 = obj1->getUserIndex();
+        const int idx0 = (raw0 >= 0) ? raw0 : 0;
+        const int idx1 = (raw1 >= 0) ? raw1 : 0;
+        const int proxy0_bits = idx0 & (BW_TAG_PROXY_HEAD | BW_TAG_PROXY_LEG | BW_TAG_PROXY_TORSO);
+        const int proxy1_bits = idx1 & (BW_TAG_PROXY_HEAD | BW_TAG_PROXY_LEG | BW_TAG_PROXY_TORSO);
+
+        if (proxy0_bits != 0 || proxy1_bits != 0) {
+            if (proxy0_bits != 0 && proxy1_bits != 0) {
+                return false;
+            }
+            const int proxy_tag = (proxy0_bits != 0) ? proxy0_bits : proxy1_bits;
+            const int other_tag = (proxy0_bits != 0) ? idx1 : idx0;
+            if ((other_tag & BW_TAG_DYNAMIC) == 0) {
+                return false;
+            }
+            if (proxy_tag == BW_TAG_PROXY_HEAD) {
+                return global_collision && (other_tag & BW_TAG_HEAD_ACC) == 0;
+            }
+            if (proxy_tag == BW_TAG_PROXY_TORSO) {
+                return global_collision;
+            }
+            if (proxy_tag == BW_TAG_PROXY_LEG) {
+                return cloth_leg_collision && (other_tag & BW_TAG_CLOTH) != 0;
+            }
+            return false;
+        }
+
         bool collides = (proxy0->m_collisionFilterGroup & proxy1->m_collisionFilterMask) != 0;
         collides = collides && (proxy1->m_collisionFilterGroup & proxy0->m_collisionFilterMask) != 0;
         if (!collides) return false;
 
-        auto* obj0 = static_cast<btCollisionObject*>(proxy0->m_clientObject);
-        auto* obj1 = static_cast<btCollisionObject*>(proxy1->m_clientObject);
-        if (!obj0 || !obj1) return true;
-
-        bool k0 = obj0->isKinematicObject();
-        bool k1 = obj1->isKinematicObject();
-        if (k0 != k1) return false;
+        if (kinematic_filter) {
+            bool k0 = obj0->isKinematicObject();
+            bool k1 = obj1->isKinematicObject();
+            if (k0 != k1) return false;
+        }
 
         return true;
     }
@@ -113,7 +152,7 @@ struct BW_World {
     btDbvtBroadphase* broadphase;
     btSequentialImpulseConstraintSolver* solver;
     btDiscreteDynamicsWorld* world;
-    KinematicDynamicFilter* kinematicFilter;
+    MMDCollisionFilter* collisionFilter;
 };
 
 BW_World* bw_world_create(float gravity_x, float gravity_y, float gravity_z) {
@@ -126,7 +165,8 @@ BW_World* bw_world_create(float gravity_x, float gravity_y, float gravity_z) {
     w->world      = new btDiscreteDynamicsWorld(
         w->dispatcher, w->broadphase, w->solver, w->config);
     w->world->setGravity(btVector3(gravity_x, gravity_y, gravity_z));
-    w->kinematicFilter = nullptr;
+    w->collisionFilter = new MMDCollisionFilter();
+    w->world->getPairCache()->setOverlapFilterCallback(w->collisionFilter);
     g_alloc_worlds.fetch_add(1, std::memory_order_relaxed);
     return w;
     BW_CATCH_NULL
@@ -134,7 +174,8 @@ BW_World* bw_world_create(float gravity_x, float gravity_y, float gravity_z) {
 
 void bw_world_destroy(BW_World* w) {
     if (!w) return;
-    delete w->kinematicFilter;
+    w->world->getPairCache()->setOverlapFilterCallback(nullptr);
+    delete w->collisionFilter;
     delete w->world;
     delete w->solver;
     delete w->broadphase;
@@ -178,18 +219,47 @@ void bw_world_remove_constraint(BW_World* w, BW_Constraint* c) {
     w->world->removeConstraint(constraint);
 }
 
-void bw_world_set_kinematic_filter(BW_World* w, bool enabled) {
-    if (!w) return;
-    if (enabled) {
-        if (!w->kinematicFilter) {
-            w->kinematicFilter = new KinematicDynamicFilter();
+void bw_world_set_collision_flags(
+    BW_World* w,
+    bool kinematic_filter,
+    bool global_collision,
+    bool cloth_leg_collision)
+{
+    if (!w || !w->world || !w->collisionFilter) return;
+    const bool kinematic_changed = w->collisionFilter->kinematic_filter != kinematic_filter;
+    const bool proxy_changed =
+        w->collisionFilter->global_collision != global_collision ||
+        w->collisionFilter->cloth_leg_collision != cloth_leg_collision;
+    if (!kinematic_changed && !proxy_changed) return;
+
+    w->collisionFilter->kinematic_filter = kinematic_filter;
+    w->collisionFilter->global_collision = global_collision;
+    w->collisionFilter->cloth_leg_collision = cloth_leg_collision;
+
+    auto* pair_cache = w->world->getBroadphase()->getOverlappingPairCache();
+    auto* dispatcher = w->world->getDispatcher();
+    for (int i = 0; i < w->world->getNumCollisionObjects(); ++i) {
+        btCollisionObject* obj = w->world->getCollisionObjectArray()[i];
+        if (!obj) continue;
+        const bool is_proxy = (obj->getUserIndex() & (BW_TAG_PROXY_HEAD | BW_TAG_PROXY_LEG | BW_TAG_PROXY_TORSO)) != 0;
+        if (kinematic_changed || is_proxy) {
+            if (obj->getBroadphaseHandle()) {
+                pair_cache->cleanProxyFromPairs(obj->getBroadphaseHandle(), dispatcher);
+            }
         }
-        w->world->getPairCache()->setOverlapFilterCallback(w->kinematicFilter);
-    } else {
-        w->world->getPairCache()->setOverlapFilterCallback(nullptr);
-        delete w->kinematicFilter;
-        w->kinematicFilter = nullptr;
+        if (!obj->isStaticObject() && !obj->isKinematicObject()) {
+            obj->activate(true);
+        }
     }
+}
+
+void bw_world_set_kinematic_filter(BW_World* w, bool enabled) {
+    if (!w || !w->collisionFilter) return;
+    bw_world_set_collision_flags(
+        w,
+        enabled,
+        w->collisionFilter->global_collision,
+        w->collisionFilter->cloth_leg_collision);
 }
 
 void bw_world_set_solver_params(BW_World* w, int num_iterations, float global_cfm, float erp) {
@@ -199,6 +269,8 @@ void bw_world_set_solver_params(BW_World* w, int num_iterations, float global_cf
     solverInfo.m_globalCfm = (global_cfm >= 0.0f) ? global_cfm : 0.0f;
     solverInfo.m_erp = (erp > 0.0f) ? erp : 0.2f;
     solverInfo.m_erp2 = solverInfo.m_erp;
+    solverInfo.m_splitImpulse = true;
+    solverInfo.m_splitImpulsePenetrationThreshold = -0.02f;
 }
 
 void bw_world_refresh_rigid_body(BW_World* w, BW_RigidBody* rb) {
@@ -287,7 +359,9 @@ BW_RigidBody* bw_rigid_body_create(const BW_RigidBodyInfo* info) {
         body->setCollisionFlags(
             body->getCollisionFlags() | btCollisionObject::CF_NO_CONTACT_RESPONSE);
     }
-    
+
+    body->setUserIndex(BW_TAG_NONE);
+
     g_alloc_rigid_bodies.fetch_add(1, std::memory_order_relaxed);
     return (BW_RigidBody*)body;
     BW_CATCH_NULL
@@ -414,6 +488,12 @@ void bw_rigid_body_set_kinematic(BW_RigidBody* rb, bool kinematic) {
     }
     body->setCollisionFlags(flags);
     body->setActivationState(DISABLE_DEACTIVATION);
+}
+
+void bw_rigid_body_set_user_index(BW_RigidBody* rb, int index) {
+    if (!rb) return;
+    btRigidBody* body = (btRigidBody*)rb;
+    body->setUserIndex(index);
 }
 
 float bw_rigid_body_get_mass(BW_RigidBody* rb) {

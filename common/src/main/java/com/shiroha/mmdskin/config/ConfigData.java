@@ -76,8 +76,8 @@ public class ConfigData {
     public boolean physicsDebugLog = false;
     /** 手臂自动避让（默认关闭：防止手臂/手掌穿入躯干或裙摆刚体）。 */
     public boolean physicsArmAvoidanceEnabled = false;
-    /** 手臂避让额外距离偏移（-0.35 ~ +0.80，默认 0.05）。 */
-    public float physicsArmAvoidanceDistance = 0.05f;
+    /** 手臂避让额外距离偏移（-0.35 ~ +0.80，默认 0.12）。 */
+    public float physicsArmAvoidanceDistance = 0.12f;
     /** 衣物/裙摆防腿穿模（默认关闭：物理步进后由腿部胶囊抵开穿入腿部的动态裙摆刚体）。 */
     public boolean physicsClothLegCollisionEnabled = false;
     /** 静止物理防抖稳定（默认开启：抑制待机/静止时的微小抖动并休眠省电）。 */
@@ -105,7 +105,7 @@ public class ConfigData {
     public boolean hijackDeathScreen = true;
     public float ragdollDeathAnimSeconds = 0.0f;
     public int ragdollPhysicsKeepSeconds = 5;
-    public boolean ragdollRandomPoseEnabled = true;
+    public boolean ragdollRandomPoseEnabled = false;
     /** 尸体静止后提前自动冻结物理，并启用布娃娃后的动画降频 LOD（默认关闭：省性能但可能影响细节表现）。 */
     public boolean ragdollAutoFreezeAndLodEnabled = false;
 

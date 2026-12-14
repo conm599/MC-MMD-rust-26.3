@@ -81,6 +81,12 @@ mod ffi {
         );
         pub fn bw_world_remove_constraint(world: *mut BW_World, c: *mut BW_Constraint);
         pub fn bw_world_set_kinematic_filter(world: *mut BW_World, enabled: bool);
+        pub fn bw_world_set_collision_flags(
+            world: *mut BW_World,
+            kinematic_filter: bool,
+            global_collision: bool,
+            cloth_leg_collision: bool,
+        );
         pub fn bw_world_set_solver_params(
             world: *mut BW_World,
             num_iterations: c_int,
@@ -143,6 +149,7 @@ mod ffi {
         pub fn bw_rigid_body_set_activation_state(rb: *mut BW_RigidBody, state: c_int);
         pub fn bw_rigid_body_force_activation_state(rb: *mut BW_RigidBody, state: c_int);
         pub fn bw_rigid_body_set_kinematic(rb: *mut BW_RigidBody, kinematic: bool);
+        pub fn bw_rigid_body_set_user_index(rb: *mut BW_RigidBody, index: c_int);
         pub fn bw_rigid_body_get_mass(rb: *mut BW_RigidBody) -> c_float;
         pub fn bw_rigid_body_clear_forces(rb: *mut BW_RigidBody);
         pub fn bw_rigid_body_apply_central_force(
@@ -260,6 +267,22 @@ impl BulletWorld {
 
     pub fn set_kinematic_filter(&self, enabled: bool) {
         unsafe { ffi::bw_world_set_kinematic_filter(self.ptr, enabled) }
+    }
+
+    pub fn set_collision_flags(
+        &self,
+        kinematic_filter: bool,
+        global_collision: bool,
+        cloth_leg_collision: bool,
+    ) {
+        unsafe {
+            ffi::bw_world_set_collision_flags(
+                self.ptr,
+                kinematic_filter,
+                global_collision,
+                cloth_leg_collision,
+            )
+        }
     }
 
     pub fn set_solver_params(&self, num_iterations: i32, global_cfm: f32, erp: f32) {
@@ -421,6 +444,10 @@ impl BulletRigidBody {
 
     pub fn set_kinematic(&self, kinematic: bool) {
         unsafe { ffi::bw_rigid_body_set_kinematic(self.ptr, kinematic) }
+    }
+
+    pub fn set_user_index(&self, index: i32) {
+        unsafe { ffi::bw_rigid_body_set_user_index(self.ptr, index) }
     }
 
     pub fn get_mass(&self) -> f32 {
