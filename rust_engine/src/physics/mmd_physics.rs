@@ -1415,7 +1415,8 @@ impl MMDPhysics {
                         if v0.length_squared() > lever_min_sq && v1.length_squared() > lever_min_sq {
                             let raw_rot = Quat::from_rotation_arc(v0.normalize(), v1.normalize());
                             let (axis, angle) = raw_rot.to_axis_angle();
-                            let clamped_angle = angle.min(0.85);
+                            // 单轮旋转上限控制在 0.48 rad（两轮累计约 55°），防止单帧暴力扭转把闭合裙环翻进欧拉万向节死锁区间
+                            let clamped_angle = angle.min(0.48);
                             let rot_delta = if axis.is_finite() && clamped_angle > 1e-5 {
                                 Quat::from_axis_angle(axis, clamped_angle)
                             } else {
@@ -1888,9 +1889,9 @@ impl MMDPhysics {
             world.set_solver_params(iters, 0.0005, 0.15);
             iters
         } else {
-            // 低物理帧率下按步长比补偿迭代次数；默认 16 次迭代兼顾闭合裙环左右对称收敛与性能
+            // 低物理帧率下按步长比补偿迭代次数；默认 16 次迭代搭配轻量 CFM 防止闭合裙环过约束卡死
             let iters = ((16.0 * low_fps_ratio.powf(1.25)).round() as i32).max(16);
-            world.set_solver_params(iters, 0.0, 0.2);
+            world.set_solver_params(iters, 0.0002, 0.18);
             iters
         }
     }
@@ -2076,7 +2077,7 @@ fn should_flip_skirt_outward(
 ) -> bool {
     expected_outward_lh.length_squared() > 0.25
         && diff.dot(expected_outward_lh) < -0.12
-        && dist_sq < (min_dist * 1.35) * (min_dist * 1.35)
+        && dist_sq < min_dist * min_dist
 }
 
 fn find_leg_chain(
@@ -2539,6 +2540,265 @@ mod tests {
         assert!(
             (locked_y - 8.5).abs() < 0.08,
             "静态锁死锚点在 -45 偏移下不应垂直拉扯下垂，期望≈8.5，实测={locked_y}"
+        );
+
+        crate::physics::config::set_config(saved_cfg);
+    }
+
+    #[test]
+    fn should_flip_skirt_outward_triggers_only_inside_min_dist() {
+        let outward = Vec3::Z;
+        assert!(should_flip_skirt_outward(
+            Vec3::new(0.0, 0.0, -0.35),
+            outward,
+            0.35 * 0.35,
+            0.8
+        ));
+        assert!(!should_flip_skirt_outward(
+            Vec3::new(0.0, 0.0, -0.95),
+            outward,
+            0.95 * 0.95,
+            0.8
+        ));
+        assert!(!should_flip_skirt_outward(
+            Vec3::new(0.0, 0.0, 0.35),
+            outward,
+            0.35 * 0.35,
+            0.8
+        ));
+    }
+
+    #[test]
+    fn closed_skirt_ring_recovers_after_leg_kick_without_spinlock() {
+        let _guard = TEST_CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_cfg = crate::physics::config::get_config();
+        let mut cfg = saved_cfg.clone();
+        cfg.enabled = true;
+        cfg.gravity_y = -98.0;
+        cfg.physics_fps = 60.0;
+        cfg.max_substep_count = 5;
+        cfg.joints_enabled = true;
+        cfg.kinematic_filter = true;
+        cfg.global_collision_enabled = true;
+        cfg.cloth_leg_collision_enabled = true;
+        cfg.idle_stabilize_enabled = true;
+        cfg.soft_solver_enabled = false;
+        cfg.spring_baseline_offset = 0.0;
+        crate::physics::config::set_config(cfg.clone());
+
+        // 构造带髋-膝骨链与闭合 4 片 2 层裙环的合成模型，模拟疾跑高抬腿顶开裙摆后急停回弹
+        let mut bm = BoneManager::new();
+        let bone_specs = [
+            ("下半身", -1, Vec3::new(0.0, 10.0, 0.0)),
+            ("左足", 0, Vec3::new(0.8, 9.5, 0.0)),
+            ("左ひざ", 1, Vec3::new(0.8, 5.2, 0.0)),
+            ("左足首", 2, Vec3::new(0.8, 1.0, 0.0)),
+            ("右足", 0, Vec3::new(-0.8, 9.5, 0.0)),
+            ("右ひざ", 4, Vec3::new(-0.8, 5.2, 0.0)),
+            ("右足首", 5, Vec3::new(-0.8, 1.0, 0.0)),
+            ("skirt_f_0", 0, Vec3::new(0.0, 9.2, 1.5)),
+            ("skirt_f_1", 7, Vec3::new(0.0, 6.8, 1.8)),
+            ("skirt_r_0", 0, Vec3::new(1.5, 9.2, 0.0)),
+            ("skirt_r_1", 9, Vec3::new(1.8, 6.8, 0.0)),
+            ("skirt_b_0", 0, Vec3::new(0.0, 9.2, -1.5)),
+            ("skirt_b_1", 11, Vec3::new(0.0, 6.8, -1.8)),
+            ("skirt_l_0", 0, Vec3::new(-1.5, 9.2, 0.0)),
+            ("skirt_l_1", 13, Vec3::new(-1.8, 6.8, 0.0)),
+        ];
+        let mut bt = Vec::with_capacity(bone_specs.len());
+        for (name, p_idx, pos) in bone_specs {
+            let mut b = BoneLink::new(name.to_string());
+            b.parent_index = p_idx;
+            b.initial_position = pos;
+            bm.add_link(b);
+            bt.push(Mat4::from_translation(pos));
+        }
+        bm.build_hierarchy();
+        bm.update_transforms(false);
+
+        let mut rbs = Vec::new();
+        rbs.push(mmd::pmx::rigid_body::RigidBody {
+            local_name: "下半身".to_string(),
+            universal_name: String::new(),
+            bone_index: 0,
+            group: 0,
+            un_collision_group_flag: 0xFFFF,
+            shape: mmd::pmx::rigid_body::RigidBodyShape::Sphere,
+            size: [0.4, 0.4, 0.4],
+            position: [0.0, 10.0, 0.0],
+            rotation: [0.0, 0.0, 0.0],
+            mass: 0.0,
+            move_attenuation: 0.5,
+            rotation_attenuation: 0.5,
+            repulsion: 0.0,
+            friction: 0.5,
+            mode: mmd::pmx::rigid_body::RigidBodyMode::Static,
+        });
+        for &(pos_z, b_idx) in &[
+            ([0.0_f32, 8.2, -1.6], 7i32),
+            ([0.0, 5.8, -1.8], 8),
+            ([1.6, 8.2, 0.0], 9),
+            ([1.8, 5.8, 0.0], 10),
+            ([0.0, 8.2, 1.6], 11),
+            ([0.0, 5.8, 1.8], 12),
+            ([-1.6, 8.2, 0.0], 13),
+            ([-1.8, 5.8, 0.0], 14),
+        ] {
+            rbs.push(mmd::pmx::rigid_body::RigidBody {
+                local_name: format!("Q_ring_{}", b_idx),
+                universal_name: String::new(),
+                bone_index: b_idx,
+                group: 2,
+                un_collision_group_flag: 0xFFFB,
+                shape: mmd::pmx::rigid_body::RigidBodyShape::Capsule,
+                size: [0.35, 1.4, 0.35],
+                position: pos_z,
+                rotation: [0.0, 0.0, 0.0],
+                mass: 1.0,
+                move_attenuation: 0.5,
+                rotation_attenuation: 0.5,
+                repulsion: 0.0,
+                friction: 0.2,
+                mode: mmd::pmx::rigid_body::RigidBodyMode::Dynamic,
+            });
+        }
+
+        let mut joints = Vec::new();
+        for &(parent_rb, child_rb, j_pos) in &[
+            (0i32, 1i32, [0.0_f32, 9.3, -1.5]),
+            (1, 2, [0.0, 6.9, -1.7]),
+            (0, 3, [1.5, 9.3, 0.0]),
+            (3, 4, [1.7, 6.9, 0.0]),
+            (0, 5, [0.0, 9.3, 1.5]),
+            (5, 6, [0.0, 6.9, 1.7]),
+            (0, 7, [-1.5, 9.3, 0.0]),
+            (7, 8, [-1.7, 6.9, 0.0]),
+        ] {
+            joints.push(mmd::pmx::joint::Joint {
+                local_name: format!("Q_{}_{}", parent_rb, child_rb),
+                universal_name: String::new(),
+                type_: mmd::pmx::joint::JointType::Spring6DOF,
+                rigid_body_a_index: parent_rb,
+                rigid_body_b_index: child_rb,
+                position: j_pos,
+                rotation: [0.0, 0.0, 0.0],
+                position_min: [0.0, 0.0, 0.0],
+                position_max: [0.0, 0.0, 0.0],
+                rotation_min: [-0.8, -0.4, -0.8],
+                rotation_max: [0.8, 0.4, 0.8],
+                position_spring: [0.0, 0.0, 0.0],
+                rotation_spring: [0.0, 0.0, 0.0],
+            });
+        }
+        // 横向闭合环约束（模拟 MMD Q横_* 关节）
+        for &(a, b, pos) in &[
+            (2i32, 4i32, [1.2_f32, 5.8, -1.2]),
+            (4, 6, [1.2, 5.8, 1.2]),
+            (6, 8, [-1.2, 5.8, 1.2]),
+            (8, 2, [-1.2, 5.8, -1.2]),
+        ] {
+            joints.push(mmd::pmx::joint::Joint {
+                local_name: format!("Q横_{}_{}", a, b),
+                universal_name: String::new(),
+                type_: mmd::pmx::joint::JointType::Spring6DOF,
+                rigid_body_a_index: a,
+                rigid_body_b_index: b,
+                position: pos,
+                rotation: [0.0, 0.0, 0.0],
+                position_min: [-0.25, -0.25, -0.25],
+                position_max: [0.25, 0.25, 0.25],
+                rotation_min: [-0.6, -0.6, -0.6],
+                rotation_max: [0.6, 0.6, 0.6],
+                position_spring: [0.0, 0.0, 0.0],
+                rotation_spring: [5.0, 5.0, 5.0],
+            });
+        }
+
+        let mut ph = MMDPhysics::new().expect("create ring physics");
+        ph.build_physics(&rbs, &joints, &bt);
+        ph.initialize(&bt);
+        for _ in 0..90 {
+            ph.step_physics_with_bones(&bt, &bm, 1.0 / 60.0, Mat4::IDENTITY, &cfg);
+        }
+        let rest_pos: Vec<Vec3> = (1..=8)
+            .map(|i| {
+                ph.rigid_bodies[i]
+                    .bullet_body
+                    .as_ref()
+                    .unwrap()
+                    .get_transform()
+                    .w_axis
+                    .truncate()
+            })
+            .collect();
+
+        // 模拟疾跑交替高抬腿 + 向前位移动作
+        let mut pz = 0.0_f32;
+        for f in 0..90 {
+            let phase = (f as f32) * 0.25;
+            let l_kick = phase.sin().max(0.0) * 1.05;
+            let r_kick = (-phase.sin()).max(0.0) * 1.05;
+            pz -= 0.12;
+            let l_knee_pos = Vec3::new(0.8, 9.5 - 4.3 * l_kick.cos(), 4.3 * l_kick.sin());
+            let r_knee_pos = Vec3::new(-0.8, 9.5 - 4.3 * r_kick.cos(), 4.3 * r_kick.sin());
+            bt[2] = Mat4::from_rotation_translation(Quat::from_rotation_x(-l_kick), l_knee_pos);
+            bt[3] = Mat4::from_translation(l_knee_pos + Vec3::new(0.0, -4.0, -0.6 * l_kick));
+            bt[5] = Mat4::from_rotation_translation(Quat::from_rotation_x(-r_kick), r_knee_pos);
+            bt[6] = Mat4::from_translation(r_knee_pos + Vec3::new(0.0, -4.0, -0.6 * r_kick));
+            ph.step_physics_with_bones(
+                &bt,
+                &bm,
+                1.0 / 60.0,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, pz)),
+                &cfg,
+            );
+        }
+
+        // 急停恢复站立待机：腿骨归位，运行 240 帧验证闭合裙环干净回弹且不发生旋转死锁
+        bt[2] = Mat4::from_translation(Vec3::new(0.8, 5.2, 0.0));
+        bt[3] = Mat4::from_translation(Vec3::new(0.8, 1.0, 0.0));
+        bt[5] = Mat4::from_translation(Vec3::new(-0.8, 5.2, 0.0));
+        bt[6] = Mat4::from_translation(Vec3::new(-0.8, 1.0, 0.0));
+        for _ in 0..240 {
+            ph.step_physics_with_bones(
+                &bt,
+                &bm,
+                1.0 / 60.0,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, pz)),
+                &cfg,
+            );
+        }
+        let max_drift = (1..=8)
+            .enumerate()
+            .map(|(k, i)| {
+                let p = ph.rigid_bodies[i]
+                    .bullet_body
+                    .as_ref()
+                    .unwrap()
+                    .get_transform()
+                    .w_axis
+                    .truncate();
+                p.distance(rest_pos[k])
+            })
+            .fold(0.0_f32, f32::max);
+        let max_ang_sq = (1..=8)
+            .map(|i| {
+                ph.rigid_bodies[i]
+                    .bullet_body
+                    .as_ref()
+                    .unwrap()
+                    .get_angular_velocity()
+                    .length_squared()
+            })
+            .fold(0.0_f32, f32::max);
+
+        assert!(
+            max_drift < 0.25,
+            "闭合裙环急停后应稳定回弹，实测最大漂移={max_drift}"
+        );
+        assert!(
+            max_ang_sq < 1.0,
+            "闭合裙环停步后不应残留高频打转死锁，实测 max_ang_sq={max_ang_sq}"
         );
 
         crate::physics::config::set_config(saved_cfg);
