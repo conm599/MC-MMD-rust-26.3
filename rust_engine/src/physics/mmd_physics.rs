@@ -96,6 +96,7 @@ pub struct MMDPhysics {
     last_max_dyn_ang_sq: f32,
     last_collision_pushed: bool,
     idle_settled_seconds: f32,
+    re_settle_grace_seconds: f32,
 
     // --- 全局身体与裙腿防穿模缓存（零每帧堆分配） ---
     body_collision_initialized: bool,
@@ -167,6 +168,7 @@ impl MMDPhysics {
             last_max_dyn_ang_sq: 0.0,
             last_collision_pushed: false,
             idle_settled_seconds: 0.0,
+            re_settle_grace_seconds: 0.0,
             body_collision_initialized: false,
             pelvis_bone_idx: None,
             pelvis_rest_rot_inv: Mat3::IDENTITY,
@@ -631,6 +633,7 @@ impl MMDPhysics {
                 self.last_soft_solver_enabled = config.soft_solver_enabled;
             }
             if baseline_changed || solver_changed {
+                self.re_settle_grace_seconds = 0.60;
                 for rb_data in &self.rigid_bodies {
                     if rb_data.physics_mode != PhysicsMode::FollowBone {
                         if let Some(ref body) = rb_data.bullet_body {
@@ -726,6 +729,7 @@ impl MMDPhysics {
             }
             if baseline_changed || solver_changed {
                 self.idle_settled_seconds = 0.0;
+                self.re_settle_grace_seconds = 0.60;
                 for rb_data in &self.rigid_bodies {
                     if rb_data.physics_mode != PhysicsMode::FollowBone {
                         if let Some(ref body) = rb_data.bullet_body {
@@ -842,6 +846,9 @@ impl MMDPhysics {
     }
 
     fn clamp_velocities_and_update_idle(&mut self, dt: f32, config: &PhysicsConfig) {
+        if self.re_settle_grace_seconds > 0.0 {
+            self.re_settle_grace_seconds = (self.re_settle_grace_seconds - dt).max(0.0);
+        }
         // 速度钳制与时间归一化静止消抖
         let max_lin = if config.max_linear_velocity.is_finite() && config.max_linear_velocity > 0.0
         {
@@ -893,7 +900,7 @@ impl MMDPhysics {
                     body.set_angular_velocity(ang_vel.x, ang_vel.y, ang_vel.z);
                 }
 
-                if is_low_motion {
+                if is_low_motion && self.re_settle_grace_seconds <= 0.0 {
                     // 静止或轻呼吸待机下抑制 6DOF 约束 ERP 残余微抖；衰减系数按 dt 归一化到 60Hz 基准
                     let (zero_lin_sq, zero_ang_sq, damp_lin_sq, damp_ang_sq, base_damp) =
                         if config.soft_solver_enabled {
@@ -1197,7 +1204,7 @@ impl MMDPhysics {
             let hip_lh = Vec3::new(hip_rh.x, hip_rh.y, -hip_rh.z);
             let knee_lh = Vec3::new(knee_rh.x, knee_rh.y, -knee_rh.z);
             if cap_count < capsules.len() {
-                capsules[cap_count] = Some((hip_lh, knee_lh, 0.80 * leg_scale));
+                capsules[cap_count] = Some((hip_lh, knee_lh, 0.82 * leg_scale));
                 cap_count += 1;
             }
 
@@ -1208,7 +1215,7 @@ impl MMDPhysics {
                         let ankle_lh = Vec3::new(ankle_rh.x, ankle_rh.y, -ankle_rh.z);
                         if (ankle_lh - knee_lh).length_squared() > 0.04 && cap_count < capsules.len()
                         {
-                            capsules[cap_count] = Some((knee_lh, ankle_lh, 0.60 * leg_scale));
+                            capsules[cap_count] = Some((knee_lh, ankle_lh, 0.72 * leg_scale));
                             cap_count += 1;
                         }
                         if cap_count < capsules.len() {
@@ -1219,18 +1226,18 @@ impl MMDPhysics {
                                         let toe_lh = Vec3::new(toe_rh.x, toe_rh.y, -toe_rh.z);
                                         if (toe_lh - ankle_lh).length_squared() > 0.02 {
                                             capsules[cap_count] =
-                                                Some((ankle_lh, toe_lh, 0.40 * leg_scale));
+                                                Some((ankle_lh, toe_lh, 0.54 * leg_scale));
                                             cap_count += 1;
                                         }
                                     }
                                 }
                             } else {
-                                let foot_len = 0.95 * leg_scale;
-                                let dir_local_lh = Vec3::new(0.0, -0.22, -1.0).normalize();
+                                let foot_len = 1.15 * leg_scale;
+                                let dir_local_lh = Vec3::new(0.0, -0.18, -1.0).normalize();
                                 let rot_lh = Mat3::from_mat4(super::inv_z(*ankle_mat)) * chain.4;
                                 let dir_world_lh = (rot_lh * dir_local_lh).normalize_or_zero();
                                 let toe_lh = ankle_lh + dir_world_lh * foot_len;
-                                capsules[cap_count] = Some((ankle_lh, toe_lh, 0.40 * leg_scale));
+                                capsules[cap_count] = Some((ankle_lh, toe_lh, 0.54 * leg_scale));
                                 cap_count += 1;
                             }
                         }
@@ -1299,12 +1306,12 @@ impl MMDPhysics {
 
                 let mut sample_pts = [Vec3::ZERO; 6];
                 sample_pts[0] = orig_pos;
-                sample_pts[1] = orig_pos + down_axis * (0.35 * meta.half_len);
-                sample_pts[2] = orig_pos + down_axis * (0.70 * meta.half_len);
-                sample_pts[3] = orig_pos + down_axis * meta.half_len;
+                sample_pts[1] = orig_pos + down_axis * (0.40 * meta.half_len);
+                sample_pts[2] = orig_pos + down_axis * (0.80 * meta.half_len);
+                sample_pts[3] = orig_pos + down_axis * (1.18 * meta.half_len);
                 let mut sample_count = 4usize;
                 if meta.half_width > 0.22 && side_axis.length_squared() > 0.5 {
-                    let mid_pt = orig_pos + down_axis * (0.65 * meta.half_len);
+                    let mid_pt = orig_pos + down_axis * (0.75 * meta.half_len);
                     sample_pts[4] = mid_pt + side_axis * (0.42 * meta.half_width);
                     sample_pts[5] = mid_pt - side_axis * (0.42 * meta.half_width);
                     sample_count = 6;
@@ -1362,15 +1369,27 @@ impl MMDPhysics {
                             } else {
                                 Vec3::new(cur.x.signum(), 0.0, 1.0).normalize_or_zero()
                             };
-                            // 当腿从相邻裙片中缝撞击时，把法向略微引导至裙片外法线，防止向两侧扒缝放腿穿出去
-                            let n = if expected_outward_lh.length_squared() > 0.25
-                                && raw_n.dot(expected_outward_lh) < 0.35
-                            {
-                                (raw_n * 0.40 + expected_outward_lh * 0.90).normalize_or_zero()
+                            // 强外向引导：防止腿从两片裙条之间撞击时把裙片往左右两侧劈开（八字缝），
+                            // 改为共同朝裙片自身的外法向抬起，并在非纯法向时按投影比补足推出量
+                            let has_outward = expected_outward_lh.length_squared() > 0.25;
+                            let n = if has_outward {
+                                let dot = raw_n.dot(expected_outward_lh);
+                                let downward = (-raw_n.y - 0.05).max(0.0);
+                                let t = ((0.75 - dot).max(0.0) / 0.90 + downward * 1.1)
+                                    .clamp(0.0, 1.0);
+                                if t > 1e-4 {
+                                    let out_w = 0.90 * t;
+                                    (raw_n * (1.0 - out_w) + expected_outward_lh * out_w)
+                                        .normalize_or_zero()
+                                } else {
+                                    raw_n
+                                }
                             } else {
                                 raw_n
                             };
-                            let pen = min_dist - dist;
+                            let raw_pen = min_dist - dist;
+                            let proj = raw_n.dot(n).max(0.45);
+                            let pen = raw_pen / proj;
                             cur += n * pen;
                             let total_delta = cur - pt;
                             if pen > best_penetration {
@@ -1396,7 +1415,7 @@ impl MMDPhysics {
                         if v0.length_squared() > lever_min_sq && v1.length_squared() > lever_min_sq {
                             let raw_rot = Quat::from_rotation_arc(v0.normalize(), v1.normalize());
                             let (axis, angle) = raw_rot.to_axis_angle();
-                            let clamped_angle = angle.min(0.45);
+                            let clamped_angle = angle.min(0.85);
                             let rot_delta = if axis.is_finite() && clamped_angle > 1e-5 {
                                 Quat::from_axis_angle(axis, clamped_angle)
                             } else {
@@ -1666,10 +1685,9 @@ impl MMDPhysics {
                     let default_min = min_cap_r + meta.radius * 0.58;
                     meta.rest_leg_min_dist = if min_dist >= default_min {
                         f32::MAX
-                    } else if min_dist <= min_cap_r * 0.65 {
-                        0.0
                     } else {
-                        (min_dist * 0.90).max(0.0)
+                        // 静止态靠近大腿不应把小腿/脚的防穿模距离压成 0，保留至少 0.78 倍胶囊半径底线
+                        (min_dist * 0.94).max(min_cap_r * 0.78)
                     };
                 }
             }
