@@ -42,7 +42,6 @@ public final class ModConfigScreen {
         buildDebugCategory(builder, entryBuilder, data);
         buildVrCategory(builder, entryBuilder, data);
         buildMobReplacementCategory(builder, entryBuilder, data);
-        buildDistributionCategory(builder, entryBuilder, data);
         buildRagdollCategory(builder, entryBuilder, data);
 
         builder.setSavingRunnable(() -> saveConfig(data));

@@ -51,8 +51,6 @@ final class NeoForgeClientRuntimeHooks {
         MmdClientRenderRuntime.current().tick();
         StageAnimSyncHelper.tickPending();
         BoneSyncManager.tickLocal();
-        // 模型分发的自动下载扫描（只下半径内玩家正在用的、服务器授权过的模型）
-        ModelDistributionClient.tickAutoDownload(minecraft);
 
         // 26.3 把当前界面挪到了 Minecraft.gui 上（Minecraft.screen 字段已删除）。
         if (minecraft.gui.screen() == null || minecraft.gui.screen() instanceof ConfigWheelScreen) {

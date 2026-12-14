@@ -358,14 +358,9 @@ public final class PlayerModelOverrideScreen extends Screen {
         animatedScroll = Mth.clamp(animatedScroll, 0.0f, maxScroll);
     }
 
-    /** 候选模型：服务器授权分发的 + 本机已有的。 */
+    /** 候选模型：本机已安装的模型列表（分发入口已暂行隐藏）。 */
     private void refreshModels() {
         Set<String> names = new LinkedHashSet<>();
-        for (String name : ModelDistributionClient.distributableModelNames()) {
-            if (name != null && !name.isBlank()) {
-                names.add(name);
-            }
-        }
         try {
             for (String name : ModelInfo.scanModels().stream().map(ModelInfo::getDisplayName).toList()) {
                 if (name != null && !name.isBlank()) {

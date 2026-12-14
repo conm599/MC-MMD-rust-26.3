@@ -151,8 +151,6 @@ final class FabricClientRuntimeHooks {
                 minecraft,
                 () -> ClientPlayNetworking.canSend(MmdSkinPayload.TYPE),
                 payload -> MmdSkinNetworkPack.sendToServer(NetworkOpCode.VIEWPOINT_SYNC, player.getUUID(), payload));
-        // 模型分发的自动下载扫描（只下半径内玩家正在用的、服务器授权过的模型）
-        ModelDistributionClient.tickAutoDownload(minecraft);
         RapidDeathTestController.getInstance().tick(minecraft, () -> {
             if (ClientPlayNetworking.canSend(MmdSkinPayload.TYPE)) {
                 MmdSkinNetworkPack.sendToServer(NetworkOpCode.DEBUG_SELF_KILL, player.getUUID(), 1);
