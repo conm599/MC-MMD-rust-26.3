@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
@@ -56,13 +57,16 @@ public final class RagdollWorldInteraction {
 
     public static TierSpec specForTier(int tierIndex) {
         return switch (tierIndex) {
-            case 0 -> new TierSpec(0, 2, -2, 3, 160, 2.5D, 4, false, 1, 1.0f);
-            case 2 -> new TierSpec(2, 4, -4, 5, 768, 5.0D, 24, true, 16, 1.5f);
-            default -> new TierSpec(1, 3, -3, 4, 384, 3.5D, 12, true, 5, 1.25f);
+            case 0 -> new TierSpec(0, 2, -2, 3, 256, 2.5D, 4, false, 1, 1.0f);
+            case 2 -> new TierSpec(2, 4, -4, 5, 1024, 5.0D, 24, true, 16, 1.5f);
+            default -> new TierSpec(1, 3, -3, 4, 512, 3.5D, 12, true, 5, 1.25f);
         };
     }
 
-    /** 围绕每个活动布娃娃中心收集 3D 方块 AABB，打包为 [minX,minY,minZ,maxX,maxY,maxZ,...]（相对锚点）。 */
+    /**
+     * 围绕所有活动布娃娃按「由近及远壳层轮询 + 跳过深埋全实心块」采集 3D 方块 AABB，
+     * 确保多具尸体共享配额时每具脚下的地表块都能优先进入 Bullet 共享世界。
+     */
     public static float[] collectTerrainBoxes(
             Level level,
             Collection<double[]> corpseCenters,
@@ -77,55 +81,96 @@ public final class RagdollWorldInteraction {
         Set<Long> visitedBlocks = new HashSet<>();
         List<Float> out = new ArrayList<>(Math.min(spec.maxTerrainBoxes() * 6, 1024));
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos neighborProbe = new BlockPos.MutableBlockPos();
         int maxFloats = spec.maxTerrainBoxes() * 6;
+        int r = spec.terrainXzRadius();
+        int maxShell = Math.max(r, Math.max(Math.abs(spec.terrainMinDy()), spec.terrainMaxDy()));
 
-        outer:
-        for (double[] center : corpseCenters) {
-            if (center == null || center.length < 3
-                    || !Double.isFinite(center[0])
-                    || !Double.isFinite(center[1])
-                    || !Double.isFinite(center[2])) {
-                continue;
-            }
-            int bx0 = (int) Math.floor(center[0]);
-            int by0 = (int) Math.floor(center[1]);
-            int bz0 = (int) Math.floor(center[2]);
-            int r = spec.terrainXzRadius();
-            for (int dy = spec.terrainMinDy(); dy <= spec.terrainMaxDy(); dy++) {
-                int y = by0 + dy;
-                for (int dx = -r; dx <= r; dx++) {
-                    int x = bx0 + dx;
-                    for (int dz = -r; dz <= r; dz++) {
-                        int z = bz0 + dz;
-                        long key = BlockPos.asLong(x, y, z);
-                        if (!visitedBlocks.add(key)) {
-                            continue;
-                        }
-                        cursor.set(x, y, z);
-                        BlockState state = level.getBlockState(cursor);
-                        if (state.isAir()) {
-                            continue;
-                        }
-                        VoxelShape shape = state.getCollisionShape(level, cursor);
-                        if (shape.isEmpty()) {
-                            continue;
-                        }
-                        for (AABB box : shape.toAabbs()) {
-                            if (out.size() + 6 > maxFloats) {
-                                break outer;
+        // 按壳层从近到远轮询每具尸体：shell=0/1 必先把每具尸体紧贴脚下与身旁的方块填好
+        for (int shell = 0; shell <= maxShell; shell++) {
+            for (double[] center : corpseCenters) {
+                if (center == null || center.length < 3
+                        || !Double.isFinite(center[0])
+                        || !Double.isFinite(center[1])
+                        || !Double.isFinite(center[2])) {
+                    continue;
+                }
+                int bx0 = (int) Math.floor(center[0]);
+                int by0 = (int) Math.floor(center[1]);
+                int bz0 = (int) Math.floor(center[2]);
+                int minDy = Math.max(spec.terrainMinDy(), -shell);
+                int maxDy = Math.min(spec.terrainMaxDy(), shell);
+                int maxXz = Math.min(r, shell);
+
+                for (int dy = minDy; dy <= maxDy; dy++) {
+                    int y = by0 + dy;
+                    for (int dx = -maxXz; dx <= maxXz; dx++) {
+                        int x = bx0 + dx;
+                        for (int dz = -maxXz; dz <= maxXz; dz++) {
+                            if (Math.max(Math.abs(dy), Math.max(Math.abs(dx), Math.abs(dz))) != shell) {
+                                continue;
                             }
-                            out.add((float) (x + box.minX - anchorX));
-                            out.add((float) (y + box.minY - anchorY));
-                            out.add((float) (z + box.minZ - anchorZ));
-                            out.add((float) (x + box.maxX - anchorX));
-                            out.add((float) (y + box.maxY - anchorY));
-                            out.add((float) (z + box.maxZ - anchorZ));
+                            int z = bz0 + dz;
+                            long key = BlockPos.asLong(x, y, z);
+                            if (!visitedBlocks.add(key)) {
+                                continue;
+                            }
+                            cursor.set(x, y, z);
+                            BlockState state = level.getBlockState(cursor);
+                            if (state.isAir()) {
+                                continue;
+                            }
+                            VoxelShape shape = state.getCollisionShape(level, cursor);
+                            if (shape.isEmpty()) {
+                                continue;
+                            }
+                            if (!isExposedBlock(level, x, y, z, shape, neighborProbe)) {
+                                continue;
+                            }
+                            for (AABB box : shape.toAabbs()) {
+                                if (out.size() + 6 > maxFloats) {
+                                    return toPrimitiveArray(out);
+                                }
+                                out.add((float) (x + box.minX - anchorX));
+                                out.add((float) (y + box.minY - anchorY));
+                                out.add((float) (z + box.minZ - anchorZ));
+                                out.add((float) (x + box.maxX - anchorX));
+                                out.add((float) (y + box.maxY - anchorY));
+                                out.add((float) (z + box.maxZ - anchorZ));
+                            }
                         }
                     }
                 }
             }
         }
         return toPrimitiveArray(out);
+    }
+
+    private static boolean isExposedBlock(
+            Level level,
+            int x,
+            int y,
+            int z,
+            VoxelShape shape,
+            BlockPos.MutableBlockPos probe
+    ) {
+        if (!Block.isShapeFullBlock(shape)) {
+            return true;
+        }
+        return !isFullNeighbor(level, probe.set(x, y + 1, z))
+                || !isFullNeighbor(level, probe.set(x, y - 1, z))
+                || !isFullNeighbor(level, probe.set(x + 1, y, z))
+                || !isFullNeighbor(level, probe.set(x - 1, y, z))
+                || !isFullNeighbor(level, probe.set(x, y, z + 1))
+                || !isFullNeighbor(level, probe.set(x, y, z - 1));
+    }
+
+    private static boolean isFullNeighbor(Level level, BlockPos pos) {
+        BlockState neighbor = level.getBlockState(pos);
+        if (neighbor.isAir()) {
+            return false;
+        }
+        return Block.isShapeFullBlock(neighbor.getCollisionShape(level, pos));
     }
 
     /**
