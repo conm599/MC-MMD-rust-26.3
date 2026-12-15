@@ -80,4 +80,22 @@ class RagdollWorldInteractionTest {
 
         assertEquals(0, impulses.length);
     }
+
+    @Test
+    void worldScratchReusesBuffersAcrossRepeatedCalls() {
+        RagdollWorldInteraction.WorldScratch scratch = new RagdollWorldInteraction.WorldScratch();
+        float[] partPos = {0.0f, 0.0f, 0.2f, 0.0f};
+        float[] prevPos = new float[48];
+        RagdollWorldInteraction.TierSpec medium = RagdollWorldInteraction.specForTier(1);
+        RagdollWorldInteraction.FluidSampler riverSampler = (wx, wy, wz) ->
+                new double[]{63.875, 1.0, 0.0, 0.0};
+
+        float[] first = RagdollWorldInteraction.computeWaterImpulses(
+                partPos, 1, prevPos, false, 100.0, 63.0, 200.0, medium, riverSampler, scratch);
+        float[] second = RagdollWorldInteraction.computeWaterImpulses(
+                partPos, 1, prevPos, true, 100.0, 63.0, 200.0, medium, riverSampler, scratch);
+
+        assertEquals(4, first.length);
+        assertEquals(4, second.length);
+    }
 }

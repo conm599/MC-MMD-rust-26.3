@@ -12,10 +12,9 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -36,8 +35,103 @@ public final class RagdollWorldInteraction {
     private static final double FLUID_SUBMERGE_SPAN = 0.28;
 
     private static final float[] EMPTY_FLOATS = new float[0];
+    private static final int[] MEDIUM_WATER_SAMPLE_PARTS = {0, 1, 3, 10, 13};
+    private static final int[] MEDIUM_CHEST_CLUSTER_PARTS = {1, 2, 4, 5, 6, 7, 8, 9};
 
     private RagdollWorldInteraction() {
+    }
+
+    /**
+     * 可复用原始类型缓冲区，避免每 tick 分配 HashSet&lt;Long&gt; / ArrayList&lt;Float&gt; / Boxed AABB。
+     */
+    public static final class WorldScratch {
+        private long[] visitedKeys = new long[2048];
+        private int[] visitedStamps = new int[2048];
+        private int visitStamp = 1;
+        private float[] terrainOut = new float[1024 * 6];
+        private final double[][] probeResults = new double[16][];
+        private final float[] impulseOut = new float[64];
+
+        void resetVisited() {
+            int next = visitStamp + 1;
+            if (next <= 0) {
+                Arrays.fill(visitedStamps, 0);
+                visitStamp = 1;
+            } else {
+                visitStamp = next;
+            }
+        }
+
+        boolean markVisited(long key) {
+            int cap = visitedKeys.length;
+            int mask = cap - 1;
+            int idx = mix64(key) & mask;
+            int probe = 0;
+            while (true) {
+                if (visitedStamps[idx] != visitStamp) {
+                    visitedStamps[idx] = visitStamp;
+                    visitedKeys[idx] = key;
+                    return true;
+                }
+                if (visitedKeys[idx] == key) {
+                    return false;
+                }
+                probe++;
+                if (probe >= cap / 2) {
+                    rehashVisited();
+                    cap = visitedKeys.length;
+                    mask = cap - 1;
+                    idx = mix64(key) & mask;
+                    probe = 0;
+                    continue;
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+
+        private void rehashVisited() {
+            int oldCap = visitedKeys.length;
+            int newCap = oldCap << 1;
+            long[] newKeys = new long[newCap];
+            int[] newStamps = new int[newCap];
+            int newMask = newCap - 1;
+            for (int i = 0; i < oldCap; i++) {
+                if (visitedStamps[i] != visitStamp) {
+                    continue;
+                }
+                long k = visitedKeys[i];
+                int idx = mix64(k) & newMask;
+                while (newStamps[idx] == visitStamp) {
+                    idx = (idx + 1) & newMask;
+                }
+                newStamps[idx] = visitStamp;
+                newKeys[idx] = k;
+            }
+            visitedKeys = newKeys;
+            visitedStamps = newStamps;
+        }
+
+        private static int mix64(long z) {
+            z = (z ^ (z >>> 33)) * 0xff51afd7ed558ccdL;
+            z = (z ^ (z >>> 33)) * 0xc4ceb9fe1a85ec53L;
+            return (int) (z ^ (z >>> 33));
+        }
+
+        void ensureTerrainCapacity(int neededFloats) {
+            if (terrainOut.length < neededFloats) {
+                int newLen = Math.max(neededFloats, terrainOut.length << 1);
+                terrainOut = new float[newLen];
+            }
+        }
+
+        void clearProbes() {
+            Arrays.fill(probeResults, null);
+        }
+    }
+
+    /** 流体与实体复用缓冲区（与单次实体搜索解耦，零对象装箱）。 */
+    public static float[] emptyFloats() {
+        return EMPTY_FLOATS;
     }
 
     /** 三档交互预算规格。 */
@@ -75,14 +169,32 @@ public final class RagdollWorldInteraction {
             double anchorZ,
             TierSpec spec
     ) {
+        return collectTerrainBoxes(level, corpseCenters, anchorX, anchorY, anchorZ, spec, new WorldScratch());
+    }
+
+    /**
+     * 围绕所有活动布娃娃按「由近及远壳层轮询 + 跳过深埋全实心块」采集 3D 方块 AABB，
+     * 使用原始缓冲跳过 Long/Float 装箱与实心整块 toAabbs() 分配。
+     */
+    public static float[] collectTerrainBoxes(
+            Level level,
+            Collection<double[]> corpseCenters,
+            double anchorX,
+            double anchorY,
+            double anchorZ,
+            TierSpec spec,
+            WorldScratch scratch
+    ) {
         if (level == null || corpseCenters == null || corpseCenters.isEmpty() || spec == null) {
             return EMPTY_FLOATS;
         }
-        Set<Long> visitedBlocks = new HashSet<>();
-        List<Float> out = new ArrayList<>(Math.min(spec.maxTerrainBoxes() * 6, 1024));
+        WorldScratch buf = scratch != null ? scratch : new WorldScratch();
+        buf.resetVisited();
+        int maxFloats = spec.maxTerrainBoxes() * 6;
+        buf.ensureTerrainCapacity(Math.min(maxFloats, 1024));
+        int outLen = 0;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         BlockPos.MutableBlockPos neighborProbe = new BlockPos.MutableBlockPos();
-        int maxFloats = spec.maxTerrainBoxes() * 6;
         int r = spec.terrainXzRadius();
         int maxShell = Math.max(r, Math.max(Math.abs(spec.terrainMinDy()), spec.terrainMaxDy()));
 
@@ -112,7 +224,7 @@ public final class RagdollWorldInteraction {
                             }
                             int z = bz0 + dz;
                             long key = BlockPos.asLong(x, y, z);
-                            if (!visitedBlocks.add(key)) {
+                            if (!buf.markVisited(key)) {
                                 continue;
                             }
                             cursor.set(x, y, z);
@@ -124,45 +236,58 @@ public final class RagdollWorldInteraction {
                             if (shape.isEmpty()) {
                                 continue;
                             }
-                            if (!isExposedBlock(level, x, y, z, shape, neighborProbe)) {
-                                continue;
-                            }
-                            for (AABB box : shape.toAabbs()) {
-                                if (out.size() + 6 > maxFloats) {
-                                    return toPrimitiveArray(out);
+                            if (Block.isShapeFullBlock(shape)) {
+                                if (!isFullBlockExposed(level, x, y, z, neighborProbe)) {
+                                    continue;
                                 }
-                                out.add((float) (x + box.minX - anchorX));
-                                out.add((float) (y + box.minY - anchorY));
-                                out.add((float) (z + box.minZ - anchorZ));
-                                out.add((float) (x + box.maxX - anchorX));
-                                out.add((float) (y + box.maxY - anchorY));
-                                out.add((float) (z + box.maxZ - anchorZ));
+                                if (outLen + 6 > maxFloats) {
+                                    return outLen == 0 ? EMPTY_FLOATS : Arrays.copyOf(buf.terrainOut, outLen);
+                                }
+                                buf.ensureTerrainCapacity(outLen + 6);
+                                float[] arr = buf.terrainOut;
+                                arr[outLen++] = (float) (x - anchorX);
+                                arr[outLen++] = (float) (y - anchorY);
+                                arr[outLen++] = (float) (z - anchorZ);
+                                arr[outLen++] = (float) (x + 1 - anchorX);
+                                arr[outLen++] = (float) (y + 1 - anchorY);
+                                arr[outLen++] = (float) (z + 1 - anchorZ);
+                            } else {
+                                for (AABB box : shape.toAabbs()) {
+                                    if (outLen + 6 > maxFloats) {
+                                        return outLen == 0 ? EMPTY_FLOATS : Arrays.copyOf(buf.terrainOut, outLen);
+                                    }
+                                    buf.ensureTerrainCapacity(outLen + 6);
+                                    float[] arr = buf.terrainOut;
+                                    arr[outLen++] = (float) (x + box.minX - anchorX);
+                                    arr[outLen++] = (float) (y + box.minY - anchorY);
+                                    arr[outLen++] = (float) (z + box.minZ - anchorZ);
+                                    arr[outLen++] = (float) (x + box.maxX - anchorX);
+                                    arr[outLen++] = (float) (y + box.maxY - anchorY);
+                                    arr[outLen++] = (float) (z + box.maxZ - anchorZ);
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        return toPrimitiveArray(out);
+        return outLen == 0 ? EMPTY_FLOATS : Arrays.copyOf(buf.terrainOut, outLen);
     }
 
-    private static boolean isExposedBlock(
+    /** 检测实心整块是否有至少一面暴露（优先查顶面 y+1，地表块一次邻接查询即返回）。 */
+    private static boolean isFullBlockExposed(
             Level level,
             int x,
             int y,
             int z,
-            VoxelShape shape,
             BlockPos.MutableBlockPos probe
     ) {
-        if (!Block.isShapeFullBlock(shape)) {
-            return true;
-        }
         return !isFullNeighbor(level, probe.set(x, y + 1, z))
-                || !isFullNeighbor(level, probe.set(x, y - 1, z))
                 || !isFullNeighbor(level, probe.set(x + 1, y, z))
                 || !isFullNeighbor(level, probe.set(x - 1, y, z))
                 || !isFullNeighbor(level, probe.set(x, y, z + 1))
-                || !isFullNeighbor(level, probe.set(x, y, z - 1));
+                || !isFullNeighbor(level, probe.set(x, y, z - 1))
+                || !isFullNeighbor(level, probe.set(x, y - 1, z));
     }
 
     private static boolean isFullNeighbor(Level level, BlockPos pos) {
@@ -280,6 +405,43 @@ public final class RagdollWorldInteraction {
         double[] sampleFluid(double worldX, double worldY, double worldZ);
     }
 
+    /** 快速判断所有活动尸体附近是否存在任何液体；干地上可直接跳过 16 部位 JNI 与流体探测。 */
+    public static boolean hasAnyLiquidNearCorpses(Level level, Collection<double[]> corpseCenters) {
+        if (level == null || corpseCenters == null || corpseCenters.isEmpty()) {
+            return false;
+        }
+        double minX = Double.POSITIVE_INFINITY;
+        double minY = Double.POSITIVE_INFINITY;
+        double minZ = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY;
+        double maxY = Double.NEGATIVE_INFINITY;
+        double maxZ = Double.NEGATIVE_INFINITY;
+        for (double[] c : corpseCenters) {
+            if (c == null || c.length < 3
+                    || !Double.isFinite(c[0])
+                    || !Double.isFinite(c[1])
+                    || !Double.isFinite(c[2])) {
+                continue;
+            }
+            minX = Math.min(minX, c[0]);
+            minY = Math.min(minY, c[1]);
+            minZ = Math.min(minZ, c[2]);
+            maxX = Math.max(maxX, c[0]);
+            maxY = Math.max(maxY, c[1]);
+            maxZ = Math.max(maxZ, c[2]);
+        }
+        if (!Double.isFinite(minX)) {
+            return false;
+        }
+        return level.containsAnyLiquid(new AABB(
+                minX - 1.5,
+                minY - 0.8,
+                minZ - 1.5,
+                maxX + 1.5,
+                maxY + 2.2,
+                maxZ + 1.5));
+    }
+
     /** Level 标准流体采样适配器。 */
     public static FluidSampler levelFluidSampler(Level level) {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -299,6 +461,22 @@ public final class RagdollWorldInteraction {
         };
     }
 
+    public static float[] computeWaterImpulses(
+            float[] partPos4,
+            int partCount,
+            float[] prevPartPosLen48,
+            boolean hasPrevPos,
+            double anchorX,
+            double anchorY,
+            double anchorZ,
+            TierSpec spec,
+            FluidSampler sampler
+    ) {
+        return computeWaterImpulses(
+                partPos4, partCount, prevPartPosLen48, hasPrevPos,
+                anchorX, anchorY, anchorZ, spec, sampler, null);
+    }
+
     /**
      * 计算当前帧对单个布娃娃各部位的流体浮力/水流冲量（每部位 4 float: [partIndex, dvx, dvy, dvz]）。
      *
@@ -314,7 +492,8 @@ public final class RagdollWorldInteraction {
             double anchorY,
             double anchorZ,
             TierSpec spec,
-            FluidSampler sampler
+            FluidSampler sampler,
+            WorldScratch scratch
     ) {
         if (partPos4 == null || partCount <= 0 || spec == null || sampler == null) {
             return EMPTY_FLOATS;
@@ -324,11 +503,12 @@ public final class RagdollWorldInteraction {
             return EMPTY_FLOATS;
         }
 
-        // 记录已采集的每个部位流场结果：[partIdx] -> [surfaceY, flowX, flowY, flowZ] 或 null
-        double[][] probeResults = new double[16][];
+        WorldScratch buf = scratch != null ? scratch : new WorldScratch();
+        buf.clearProbes();
+        double[][] probeResults = buf.probeResults;
         if (spec.waterProbeCount() <= 1) {
             // 低档：仅采核心部位（优先 part 0 骨盆，否则取第一个可用部位），将流体向量均匀映射到所有部位
-            double[] singleSample = null;
+            double[] singleSample;
             int coreIdx = findEntryIndexForPart(partPos4, clampedCount, 0);
             if (coreIdx < 0) {
                 coreIdx = 0;
@@ -348,8 +528,7 @@ public final class RagdollWorldInteraction {
             }
         } else if (spec.waterProbeCount() <= 5) {
             // 中档：采 5 个核心躯干与肢根，并映射到各自子肢体
-            int[] sampleParts = {0, 1, 3, 10, 13};
-            for (int targetPart : sampleParts) {
+            for (int targetPart : MEDIUM_WATER_SAMPLE_PARTS) {
                 int entry = findEntryIndexForPart(partPos4, clampedCount, targetPart);
                 if (entry < 0) {
                     continue;
@@ -383,7 +562,8 @@ public final class RagdollWorldInteraction {
             }
         }
 
-        List<Float> impulses = null;
+        float[] impBuf = buf.impulseOut;
+        int impLen = 0;
         for (int i = 0; i < clampedCount; i++) {
             int partIdx = Math.round(partPos4[i * 4]);
             if (partIdx < 0 || partIdx >= 16) {
@@ -444,24 +624,21 @@ public final class RagdollWorldInteraction {
                 dvz = -estVz * 0.14 * submerged;
             }
 
-            if (dvx * dvx + dvy * dvy + dvz * dvz > 1e-6) {
-                if (impulses == null) {
-                    impulses = new ArrayList<>(clampedCount * 4);
-                }
-                impulses.add((float) partIdx);
-                impulses.add((float) dvx);
-                impulses.add((float) dvy);
-                impulses.add((float) dvz);
+            if (dvx * dvx + dvy * dvy + dvz * dvz > 1e-6 && impLen + 4 <= impBuf.length) {
+                impBuf[impLen++] = (float) partIdx;
+                impBuf[impLen++] = (float) dvx;
+                impBuf[impLen++] = (float) dvy;
+                impBuf[impLen++] = (float) dvz;
             }
         }
-        return impulses == null ? EMPTY_FLOATS : toPrimitiveArray(impulses);
+        return impLen == 0 ? EMPTY_FLOATS : Arrays.copyOf(impBuf, impLen);
     }
 
     private static void assignMediumClusterFluid(double[][] results, int repPart, double[] hit) {
         switch (repPart) {
             case 0 -> results[0] = hit;
             case 1 -> {
-                for (int p : new int[]{1, 2, 4, 5, 6, 7, 8, 9}) {
+                for (int p : MEDIUM_CHEST_CLUSTER_PARTS) {
                     results[p] = hit;
                 }
             }
@@ -512,13 +689,5 @@ public final class RagdollWorldInteraction {
             return 0.0f;
         }
         return (float) Math.max(-16.0, Math.min(16.0, v));
-    }
-
-    private static float[] toPrimitiveArray(List<Float> list) {
-        float[] arr = new float[list.size()];
-        for (int i = 0; i < list.size(); i++) {
-            arr[i] = list.get(i);
-        }
-        return arr;
     }
 }
