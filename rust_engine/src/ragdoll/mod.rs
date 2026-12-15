@@ -155,6 +155,7 @@ pub struct MmdRagdoll {
     ragdoll_bone_indices: std::collections::HashSet<usize>,
     fps: f32,
     max_substeps: i32,
+    shared_min_world_y: f32,
 }
 
 fn is_core_stack_part(part_index: usize) -> bool {
@@ -342,10 +343,10 @@ impl MmdRagdoll {
             };
 
             let bullet_body = shape.as_ref().and_then(|s| BulletRigidBody::new(&info, s));
-            if is_shared {
+            if is_shared && is_core_stack_part(body_spec.part_index) {
                 if let Some(ref body) = bullet_body {
                     let swept_r = ccd_radius.clamp(0.02, 0.12);
-                    body.set_ccd((swept_r * 0.5).max(0.015), swept_r);
+                    body.set_ccd((swept_r * 1.5).max(0.08), swept_r);
                 }
             }
 
@@ -364,10 +365,12 @@ impl MmdRagdoll {
 
         // 7. 统一加入世界 + 创建 6DOF 关节（共享模式在锁内原子完成）
         let mut joints: Vec<RagdollJoint> = Vec::with_capacity(BODY_COUNT);
+        let mut shared_min_world_y = -64.0f32;
         if let Some(ref sw_arc) = shared_world_arc {
             if let Ok(mut sw) = sw_arc.lock() {
                 let slot = sw.alloc_corpse_slot() as i32;
                 let tier = sw.tier;
+                shared_min_world_y = sw.min_world_y;
                 for b in &bodies {
                     if let Some(ref body) = b.bullet_body {
                         let leg_bit = if b.is_leg { BW_TAG_RAGDOLL_LEG } else { 0 };
@@ -623,6 +626,7 @@ impl MmdRagdoll {
             ragdoll_bone_indices,
             fps: 60.0,
             max_substeps: 5,
+            shared_min_world_y,
         })
     }
 
@@ -687,12 +691,9 @@ impl MmdRagdoll {
             }
         }
 
-        // 逃逸兜底
-        let rescue_y = if let Some(ref sw_arc) = self.shared_world {
-            sw_arc
-                .lock()
-                .map(|sw| sw.min_world_y - 4.0)
-                .unwrap_or(-68.0)
+        // 逃逸兜底（使用构造时缓存的世界底界，避免每帧对 SHARED_WORLD 加锁）
+        let rescue_y = if is_shared {
+            self.shared_min_world_y - 4.0
         } else {
             self.ground_y - 1.5 / unit_to_m
         };

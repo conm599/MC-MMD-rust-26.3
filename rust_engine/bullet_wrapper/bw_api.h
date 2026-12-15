@@ -89,6 +89,8 @@ void bw_world_set_collision_flags(
 void bw_world_set_solver_params(BW_World* world, int num_iterations, float global_cfm, float erp);
 /* 地面等运动学刚体移动后，强制刷新 broadphase AABB 并唤醒动态刚体 */
 void bw_world_refresh_rigid_body(BW_World* world, BW_RigidBody* rb);
+/* 仅唤醒世界中的动态刚体（用于静置支撑方块移除后避免重建全局 broadphase 对） */
+void bw_world_activate_dynamic_bodies(BW_World* world);
 
 /* ===== 碰撞形状 ===== */
 BW_Shape* bw_shape_sphere(float radius);

@@ -307,6 +307,17 @@ void bw_world_refresh_rigid_body(BW_World* w, BW_RigidBody* rb) {
     }
 }
 
+void bw_world_activate_dynamic_bodies(BW_World* w) {
+    if (!w || !w->world) return;
+    for (int i = 0; i < w->world->getNumCollisionObjects(); ++i) {
+        btCollisionObject* object = w->world->getCollisionObjectArray()[i];
+        if (!object || object->isStaticObject() || object->isKinematicObject()) {
+            continue;
+        }
+        object->activate(true);
+    }
+}
+
 /* ===== 碰撞形状 ===== */
 
 BW_Shape* bw_shape_sphere(float radius) {
