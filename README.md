@@ -55,7 +55,7 @@
 | 平台 | 状态 | 说明 |
 |---|---|---|
 | **Fabric** | ✅ 已实机验证 | Fabric Loader 0.20.1 + Fabric API 0.169.4+26.4 |
-| **NeoForge** | ✅ 编译通过（待实机验证） | NeoForge 26.4.0.31-beta + ModDevGradle 2.0.150 |
+| **NeoForge** | ✅ 已实机验证 | NeoForge 26.4.0.31-beta + ModDevGradle 2.0.150 |
 
 两个平台的实现语义等价，共用同一份 `common/` 源码。
 NeoForge 端的构建与 API 迁移细节见 [neoforge/README-26.3.md](neoforge/README-26.3.md)。
