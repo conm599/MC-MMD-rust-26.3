@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="common/src/main/resources/assets/icon.png" alt="MCMMD！GO" width="160" />
+</p>
+
 # MCMMD！GO
 
 > **MC 26.2 专用版（Fabric 单平台）**
