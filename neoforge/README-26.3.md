@@ -41,12 +41,9 @@ neoForge {
 ## 怎么构建
 
 ```powershell
-$env:JAVA_HOME='C:\Users\naxid\AppData\Roaming\.minecraft\runtime\java-runtime-epsilon'
-$env:http_proxy='http://127.0.0.1:10808'; $env:https_proxy='http://127.0.0.1:10808'
-Set-Location 'R:\'
-.\gradlew.bat :neoforge:build --no-daemon --console=plain `
-  '-Dhttp.proxyHost=127.0.0.1' '-Dhttp.proxyPort=10808' `
-  '-Dhttps.proxyHost=127.0.0.1' '-Dhttps.proxyPort=10808'
+$env:JAVA_HOME="$env:APPDATA\.minecraft\runtime\java-runtime-epsilon"  # 或你的 JDK 25 根目录
+Set-Location '<repo-root>'
+.\gradlew.bat :neoforge:build --no-daemon --console=plain
 ```
 
 产物：`neoforge/build/libs/mmdskin-neoforge-<version>.jar`
