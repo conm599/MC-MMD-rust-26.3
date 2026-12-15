@@ -769,10 +769,15 @@ public final class RagdollManager {
             safeConfigureSharedWorld(true, tierIndex, minRelY);
             if (level != null) {
                 RagdollWorldInteraction.TierSpec spec = RagdollWorldInteraction.specForTier(tierIndex);
-                ArrayList<double[]> initialCenter = new ArrayList<>(1);
-                initialCenter.add(new double[]{corpse.x, corpse.y, corpse.z});
+                ArrayList<double[]> allCenters = new ArrayList<>(corpses.size() + 1);
+                for (Corpse existing : corpses.values()) {
+                    if (existing.ragdollReady && !existing.permanentFrozen) {
+                        allCenters.add(new double[]{existing.centerX, existing.centerY, existing.centerZ});
+                    }
+                }
+                allCenters.add(new double[]{corpse.x, corpse.y, corpse.z});
                 float[] terrain = RagdollWorldInteraction.collectTerrainBoxes(
-                        level, initialCenter, worldAnchorX, worldAnchorY, worldAnchorZ, spec);
+                        level, allCenters, worldAnchorX, worldAnchorY, worldAnchorZ, spec);
                 safeSyncSharedTerrain(terrain);
             }
             params[16] = 1.0f;

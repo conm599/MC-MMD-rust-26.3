@@ -4,6 +4,7 @@
 //! 实现尸体间相互碰撞堆叠、3D 方块地形（含楼梯/台阶/沟槽，自动避开水体实体碰撞）、
 //! 玩家/生物身体推挤，以及由 Java 侧按档位注入的水流浮力与爆炸冲击。
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use glam::{Mat4, Vec3};
@@ -45,14 +46,14 @@ impl SharedRagdollTier {
     pub fn fixed_fps(self) -> f32 {
         match self {
             Self::Low => 60.0,
-            Self::Medium => 60.0,
-            Self::High => 90.0,
+            Self::Medium => 90.0,
+            Self::High => 120.0,
         }
     }
 
     pub fn max_substeps(self) -> i32 {
         match self {
-            Self::Low => 2,
+            Self::Low => 3,
             Self::Medium => 4,
             Self::High => 6,
         }
@@ -81,8 +82,8 @@ pub struct SharedRagdollWorldInner {
     pub tier: SharedRagdollTier,
     pub min_world_y: f32,
     next_slot: u16,
-    terrain_bodies: Vec<StaticTerrainBox>,
-    last_terrain_payload: Vec<f32>,
+    bedrock_body: Option<StaticTerrainBox>,
+    terrain_bodies: HashMap<[i32; 6], StaticTerrainBox>,
     last_bedrock_y: f32,
     entity_bodies: Vec<KinematicEntityCapsule>,
     solver_applied_tier: Option<SharedRagdollTier>,
@@ -99,8 +100,8 @@ impl SharedRagdollWorldInner {
             tier: SharedRagdollTier::Medium,
             min_world_y: -64.0,
             next_slot: 1,
-            terrain_bodies: Vec::new(),
-            last_terrain_payload: Vec::new(),
+            bedrock_body: None,
+            terrain_bodies: HashMap::new(),
             last_bedrock_y: f32::NAN,
             entity_bodies: Vec::new(),
             solver_applied_tier: Some(SharedRagdollTier::Medium),
@@ -133,76 +134,111 @@ impl SharedRagdollWorldInner {
     }
 
     pub fn clear_environment(&mut self) {
-        for tb in self.terrain_bodies.drain(..) {
+        if let Some(bedrock) = self.bedrock_body.take() {
+            self.world.remove_rigid_body(&bedrock.body);
+        }
+        for (_, tb) in self.terrain_bodies.drain() {
             self.world.remove_rigid_body(&tb.body);
         }
-        self.last_terrain_payload.clear();
         self.last_bedrock_y = f32::NAN;
         for eb in self.entity_bodies.drain(..) {
             self.world.remove_rigid_body(&eb.body);
         }
     }
 
-    /// 同步活动布娃娃周围的方块碰撞盒（[minX, minY, minZ, maxX, maxY, maxZ, ...] 相对世界坐标右手米制）。
+    #[inline]
+    fn quantize_aabb(chunk: &[f32]) -> Option<[i32; 6]> {
+        for &v in chunk {
+            if !v.is_finite() {
+                return None;
+            }
+        }
+        Some([
+            (chunk[0] * 1000.0).round() as i32,
+            (chunk[1] * 1000.0).round() as i32,
+            (chunk[2] * 1000.0).round() as i32,
+            (chunk[3] * 1000.0).round() as i32,
+            (chunk[4] * 1000.0).round() as i32,
+            (chunk[5] * 1000.0).round() as i32,
+        ])
+    }
+
+    /// 同步活动布娃娃周围的方块碰撞盒（增量 diff 保留已有接触流形，防止跨格重建丢失摩擦/支撑）。
     pub fn sync_terrain(&mut self, aabb_flat: &[f32]) {
         let valid_len = aabb_flat.len() - (aabb_flat.len() % 6);
         let slice = &aabb_flat[..valid_len];
         let bedrock_y = self.min_world_y - 1.0;
-        if self.last_terrain_payload.as_slice() == slice
-            && (self.last_bedrock_y - bedrock_y).abs() < 1e-3
-            && !self.terrain_bodies.is_empty()
-        {
-            return;
-        }
-
-        for tb in self.terrain_bodies.drain(..) {
-            self.world.remove_rigid_body(&tb.body);
-        }
-        self.last_terrain_payload.clear();
-        self.last_terrain_payload.extend_from_slice(slice);
-        self.last_bedrock_y = bedrock_y;
-
         let mask = GROUP_RAGDOLL_CORE | GROUP_RAGDOLL_MINOR;
-        // 兜底基岩地板（防止极少数情况跌穿虚空）
-        if let Some(shape) = BulletShape::r#box(1024.0, 1.0, 1024.0) {
-            let info = RigidBodyInfo {
-                mass: 0.0,
-                linear_damping: 0.0,
-                angular_damping: 0.0,
-                friction: 0.78,
-                restitution: 0.0,
-                additional_damping: false,
-                is_kinematic: false,
-                disable_deactivation: false,
-                no_contact_response: false,
-                initial_transform: Mat4::from_translation(Vec3::new(0.0, bedrock_y - 1.0, 0.0)),
-            };
-            if let Some(body) = BulletRigidBody::new(&info, &shape) {
-                self.world.add_rigid_body(&body, GROUP_WORLD, mask);
-                self.terrain_bodies.push(StaticTerrainBox { body, shape });
+        let mut terrain_changed = false;
+
+        // 1. 兜底基岩地板仅在高度变化时重建
+        if self.bedrock_body.is_none() || (self.last_bedrock_y - bedrock_y).abs() >= 1e-3 {
+            if let Some(old_bedrock) = self.bedrock_body.take() {
+                self.world.remove_rigid_body(&old_bedrock.body);
+            }
+            self.last_bedrock_y = bedrock_y;
+            if let Some(shape) = BulletShape::r#box(1024.0, 2.0, 1024.0) {
+                let info = RigidBodyInfo {
+                    mass: 0.0,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                    friction: 0.78,
+                    restitution: 0.0,
+                    additional_damping: false,
+                    is_kinematic: false,
+                    disable_deactivation: false,
+                    no_contact_response: false,
+                    initial_transform: Mat4::from_translation(Vec3::new(0.0, bedrock_y - 2.0, 0.0)),
+                };
+                if let Some(body) = BulletRigidBody::new(&info, &shape) {
+                    self.world.add_rigid_body(&body, GROUP_WORLD, mask);
+                    self.bedrock_body = Some(StaticTerrainBox { body, shape });
+                    terrain_changed = true;
+                }
             }
         }
 
-        let mut last_added_body: Option<usize> = None;
+        // 2. 计算新方盒集合并做增量移除/插入（未变化方块不动，避免清空 Bullet 接触缓存）
+        let mut desired: HashSet<[i32; 6]> = HashSet::with_capacity(slice.len() / 6);
+        let mut desired_coords: Vec<([i32; 6], [f32; 6])> = Vec::with_capacity(slice.len() / 6);
         for chunk in slice.chunks_exact(6) {
-            let (min_x, min_y, min_z, max_x, max_y, max_z) =
-                (chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5]);
-            if !min_x.is_finite()
-                || !min_y.is_finite()
-                || !min_z.is_finite()
-                || !max_x.is_finite()
-                || !max_y.is_finite()
-                || !max_z.is_finite()
-            {
+            let Some(key) = Self::quantize_aabb(chunk) else {
+                continue;
+            };
+            if desired.insert(key) {
+                desired_coords.push((
+                    key,
+                    [chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5]],
+                ));
+            }
+        }
+
+        let mut removed_keys: Vec<[i32; 6]> = Vec::new();
+        for key in self.terrain_bodies.keys() {
+            if !desired.contains(key) {
+                removed_keys.push(*key);
+            }
+        }
+        if !removed_keys.is_empty() {
+            terrain_changed = true;
+            for key in removed_keys {
+                if let Some(tb) = self.terrain_bodies.remove(&key) {
+                    self.world.remove_rigid_body(&tb.body);
+                }
+            }
+        }
+
+        let mut refresh_handle: Option<[i32; 6]> = None;
+        for (key, c) in desired_coords {
+            if self.terrain_bodies.contains_key(&key) {
                 continue;
             }
-            let hx = ((max_x - min_x) * 0.5).max(0.01);
-            let hy = ((max_y - min_y) * 0.5).max(0.01);
-            let hz = ((max_z - min_z) * 0.5).max(0.01);
-            // 右手 MC 世界坐标 → Bullet 左手坐标 (z 取反)
-            let cx = (min_x + max_x) * 0.5;
-            let cy = (min_y + max_y) * 0.5;
-            let cz = -((min_z + max_z) * 0.5);
+            let hx = ((c[3] - c[0]) * 0.5).max(0.01);
+            let hy = ((c[4] - c[1]) * 0.5).max(0.01);
+            let hz = ((c[5] - c[2]) * 0.5).max(0.01);
+            let cx = (c[0] + c[3]) * 0.5;
+            let cy = (c[1] + c[4]) * 0.5;
+            let cz = -((c[2] + c[5]) * 0.5);
 
             let Some(shape) = BulletShape::r#box(hx, hy, hz) else {
                 continue;
@@ -221,14 +257,20 @@ impl SharedRagdollWorldInner {
             };
             if let Some(body) = BulletRigidBody::new(&info, &shape) {
                 self.world.add_rigid_body(&body, GROUP_WORLD, mask);
-                last_added_body = Some(self.terrain_bodies.len());
-                self.terrain_bodies.push(StaticTerrainBox { body, shape });
+                self.terrain_bodies.insert(key, StaticTerrainBox { body, shape });
+                refresh_handle = Some(key);
+                terrain_changed = true;
             }
         }
 
-        // 仅在地形实际发生变化时唤醒周围尸体（例如方块被挖掉后继续下落）
-        if let Some(idx) = last_added_body {
-            self.world.refresh_rigid_body(&self.terrain_bodies[idx].body);
+        if terrain_changed {
+            if let Some(ref key) = refresh_handle {
+                if let Some(tb) = self.terrain_bodies.get(key) {
+                    self.world.refresh_rigid_body(&tb.body);
+                }
+            } else if let Some(ref bedrock) = self.bedrock_body {
+                self.world.refresh_rigid_body(&bedrock.body);
+            }
         }
     }
 
@@ -488,5 +530,54 @@ mod tests {
         inner.world.remove_rigid_body(&body_self);
         inner.world.remove_rigid_body(&body_b);
         inner.world.remove_rigid_body(&body_a);
+    }
+
+    #[test]
+    fn incremental_terrain_sync_and_ccd_prevent_tunneling() {
+        let mut inner = SharedRagdollWorldInner::new().expect("SharedRagdollWorldInner");
+        inner.set_config(true, SharedRagdollTier::Medium, -64.0);
+        // 仅 1 格厚的薄草方块平台（y ∈ [-1, 0]）
+        inner.sync_terrain(&[-3.0, -1.0, -3.0, 3.0, 0.0, 3.0]);
+
+        let shape = BulletShape::capsule(0.04, 0.12).unwrap();
+        let body = BulletRigidBody::new(
+            &RigidBodyInfo {
+                mass: 1.5,
+                linear_damping: 0.1,
+                angular_damping: 0.3,
+                friction: 0.7,
+                restitution: 0.02,
+                additional_damping: false,
+                is_kinematic: false,
+                disable_deactivation: false,
+                no_contact_response: false,
+                initial_transform: Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+            },
+            &shape,
+        )
+        .unwrap();
+        body.set_user_index(BW_TAG_RAGDOLL_SHARED | 1);
+        body.set_ccd(0.015, 0.032);
+        body.set_linear_velocity(0.0, -18.0, 0.0);
+        inner.world.add_rigid_body(
+            &body,
+            GROUP_RAGDOLL_CORE,
+            GROUP_WORLD | GROUP_ENTITY | GROUP_RAGDOLL_CORE | GROUP_RAGDOLL_MINOR,
+        );
+
+        for tick in 0..40 {
+            if tick % 5 == 0 {
+                // 增量增减边缘块，同时保留中心支撑块
+                inner.sync_terrain(&[
+                    -3.0, -1.0, -3.0, 3.0, 0.0, 3.0,
+                    (tick as f32), -1.0, 3.0, (tick as f32) + 1.0, 0.0, 4.0,
+                ]);
+            }
+            inner.step(1.0 / 60.0);
+        }
+
+        let y = body.get_position().y;
+        assert!(y > -0.1, "开启 CCD + 增量地形同步后薄胶囊不应高速隧穿 1 格地面: y={y}");
+        inner.world.remove_rigid_body(&body);
     }
 }
