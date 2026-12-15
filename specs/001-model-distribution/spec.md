@@ -4,8 +4,8 @@
 **创建日期**：2026-10-24
 **状态**：进行中（阶段 1 已完成）
 **来源**：MC-MMD-rust 1.20.1 分支 `feature/model-distribution`（tag `v1.1.0`，HEAD `93d329a`）
-**参考实现**：`D:\尝试文件夹\MC MMD\_ref_1.20.1\handover\work\src\MC-MMD-rust-1.1.0`
-**移植目标**：`D:\尝试文件夹\MC MMD\mc263`（分支 `port/26.3`）
+**参考实现**：上游 `MC-MMD-rust` 1.20.1 分支 `feature/model-distribution`
+**移植目标**：`port/26.3` 分支
 
 ---
 
