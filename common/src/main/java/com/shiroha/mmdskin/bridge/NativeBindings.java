@@ -108,6 +108,25 @@ final class NativeBindings {
 
     static native boolean RagdollGetCenterOffset(long modelHandle, float[] out3);
 
+    static native void RagdollSharedSetConfig(boolean enabled, int tier, float minWorldY);
+
+    static native void RagdollSharedSyncTerrain(float[] aabbs);
+
+    static native void RagdollSharedSyncEntities(float[] entities);
+
+    static native void RagdollSharedStep(float deltaSeconds);
+
+    static native void RagdollSharedClear();
+
+    static native boolean RagdollSharedIsWoken(long modelHandle);
+
+    static native int RagdollSharedProbeBodies(long modelHandle, float[] outPartPos4);
+
+    static native void RagdollSharedApplyImpulses(long modelHandle, float[] impulses4);
+
+    static native void RagdollSharedApplyExplosion(long modelHandle, float cx, float cy, float cz,
+                                                  float radius, int tier);
+
     static native boolean IsMaterialVisible(long modelHandle, int materialIndex);
 
     static native void SetMaterialVisible(long modelHandle, int materialIndex, boolean visible);

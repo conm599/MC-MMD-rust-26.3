@@ -112,6 +112,10 @@ public class ConfigData {
     public boolean ragdollRandomPoseEnabled = false;
     /** 尸体静止后提前自动冻结物理，并启用布娃娃后的动画降频 LOD（默认关闭：省性能但可能影响细节表现）。 */
     public boolean ragdollAutoFreezeAndLodEnabled = false;
+    /** 布娃娃世界物理交互（默认关闭）：允许尸体之间互相堆叠、与方块凹凸、水流、爆炸和玩家/生物产生物理碰撞。 */
+    public boolean ragdollWorldInteractionEnabled = false;
+    /** 布娃娃世界物理交互性能档位：LOW（低）/ MEDIUM（中，默认）/ HIGH（高）。 */
+    public String ragdollWorldInteractionTier = "MEDIUM";
 
     public int textureCacheBudgetMB = 256;
     public boolean debugHudEnabled = false;
@@ -247,6 +251,7 @@ public class ConfigData {
                 ? clamp(ragdollDeathAnimSeconds, 0.0f, 5.0f)
                 : 0.0f;
         ragdollPhysicsKeepSeconds = Math.max(5, Math.min(3600, ragdollPhysicsKeepSeconds));
+        ragdollWorldInteractionTier = normalizeRagdollWorldInteractionTier(ragdollWorldInteractionTier);
         vrArmIKStrength = !Float.isFinite(vrArmIKStrength) ? 1.0f : clamp(vrArmIKStrength, 0.0f, 1.0f);
     }
 
@@ -259,6 +264,18 @@ public class ConfigData {
         return switch (normalized) {
             case "NEARBY", "SECONDS", "FOREVER" -> normalized;
             default -> "NEARBY";
+        };
+    }
+
+    /** 世界物理交互档位只接受三种取值，未知值回退到 MEDIUM。 */
+    public static String normalizeRagdollWorldInteractionTier(String tier) {
+        if (tier == null) {
+            return "MEDIUM";
+        }
+        String normalized = tier.trim().toUpperCase(java.util.Locale.ROOT);
+        return switch (normalized) {
+            case "LOW", "MEDIUM", "HIGH" -> normalized;
+            default -> "MEDIUM";
         };
     }
 

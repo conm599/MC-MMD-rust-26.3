@@ -225,8 +225,27 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_SetPhysics
 // 死亡布娃娃
 // ============================================================================
 
-/// 布娃娃参数数组长度（RagdollEnable 的 params 约定）
-const RAGDOLL_PARAMS_LEN: usize = 16;
+/// 布娃娃参数数组长度（RagdollEnable 的 params 约定：0..15 原参数 + 16 世界交互开关 + 17..19 世界相对原点）
+const RAGDOLL_PARAMS_LEN: usize = 20;
+
+fn read_dynamic_float_array(env: &JNIEnv, arr: &JFloatArray, fn_name: &str) -> BridgeResult<Vec<f32>> {
+    if arr.is_null() {
+        return Ok(Vec::new());
+    }
+    let len = env.get_array_length(arr).map_err(|error| {
+        clear_pending_jni_exception(env);
+        BridgeError::InvalidData(format!("{fn_name}: get_array_length failed: {error}"))
+    })?;
+    if len <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut buf = vec![0.0f32; len as usize];
+    env.get_float_array_region(arr, 0, &mut buf).map_err(|error| {
+        clear_pending_jni_exception(env);
+        BridgeError::InvalidData(format!("{fn_name}: get_float_array_region failed: {error}"))
+    })?;
+    Ok(buf)
+}
 
 /// 启用死亡布娃娃
 #[no_mangle]
@@ -289,6 +308,12 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollEna
         if buf[15].is_finite() && buf[15] > 0.0 {
             p.random_seed = (buf[15].round() as u32).max(1);
         }
+        p.world_interaction_enabled = buf[16].is_finite() && buf[16] > 0.5;
+        let ox = if buf[17].is_finite() { buf[17] } else { 0.0 };
+        let oy = if buf[18].is_finite() { buf[18] } else { 0.0 };
+        let oz = if buf[19].is_finite() { buf[19] } else { 0.0 };
+        p.world_origin_rel = glam::Vec3::new(ox, oy, oz);
+        p.yaw_radians = yaw;
 
         let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
         let mut m = model_arc.lock()?;
@@ -441,4 +466,165 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollGet
         })?;
         Ok(1)
     })
+}
+
+/// 配置全局共享布娃娃世界（世界物理交互开关、低/中/高档位、兜底最低 Y）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollSharedSetConfig(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+    tier: jint,
+    min_world_y: jfloat,
+) {
+    bridge_or("RagdollSharedSetConfig", (), || {
+        crate::ragdoll::shared_world::SharedRagdollWorld::set_config(
+            enabled != 0,
+            tier,
+            min_world_y,
+        );
+        Ok(())
+    });
+}
+
+/// 同步共享物理世界里的周围方块碰撞盒（[minX, minY, minZ, maxX, maxY, maxZ, ...]）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollSharedSyncTerrain(
+    env: JNIEnv,
+    _class: JClass,
+    aabbs: JFloatArray,
+) {
+    bridge_or("RagdollSharedSyncTerrain", (), || {
+        let buf = read_dynamic_float_array(&env, &aabbs, "RagdollSharedSyncTerrain")?;
+        crate::ragdoll::shared_world::SharedRagdollWorld::sync_terrain(&buf);
+        Ok(())
+    });
+}
+
+/// 同步共享物理世界里的活体实体碰撞胶囊（每实体 8 float: [cx, cy, cz, r, hh, vx, vy, vz]）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollSharedSyncEntities(
+    env: JNIEnv,
+    _class: JClass,
+    entities: JFloatArray,
+) {
+    bridge_or("RagdollSharedSyncEntities", (), || {
+        let buf = read_dynamic_float_array(&env, &entities, "RagdollSharedSyncEntities")?;
+        crate::ragdoll::shared_world::SharedRagdollWorld::sync_entities(&buf);
+        Ok(())
+    });
+}
+
+/// 步进一次全局共享布娃娃世界（每渲染帧仅调用一次）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollSharedStep(
+    _env: JNIEnv,
+    _class: JClass,
+    delta_seconds: jfloat,
+) {
+    bridge_or("RagdollSharedStep", (), || {
+        crate::ragdoll::shared_world::SharedRagdollWorld::step(delta_seconds);
+        Ok(())
+    });
+}
+
+/// 清空共享世界环境（方块与实体碰撞体）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollSharedClear(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    bridge_or("RagdollSharedClear", (), || {
+        crate::ragdoll::shared_world::SharedRagdollWorld::clear();
+        Ok(())
+    });
+}
+
+/// 检测共享世界里的冻结尸体是否被外力（碰撞/推挤/水流）唤醒
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollSharedIsWoken(
+    _env: JNIEnv,
+    _class: JClass,
+    model: jlong,
+) -> jboolean {
+    with_model_or("RagdollSharedIsWoken", model, 0, |m| {
+        Ok(u8::from(m.is_ragdoll_shared_woken()))
+    })
+}
+
+/// 导出布娃娃各部位的相对世界坐标（[part_index, wx, wy, wz, ...]），返回写入的部位数量
+#[no_mangle]
+#[allow(unused_mut)]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollSharedProbeBodies(
+    mut env: JNIEnv,
+    _class: JClass,
+    model: jlong,
+    out_part_pos4: JFloatArray,
+) -> jint {
+    bridge_or("RagdollSharedProbeBodies", 0, || {
+        if out_part_pos4.is_null() {
+            return Ok(0);
+        }
+        let len = env.get_array_length(&out_part_pos4).map_err(|error| {
+            clear_pending_jni_exception(&env);
+            BridgeError::InvalidData(format!("RagdollSharedProbeBodies: get_array_length failed: {error}"))
+        })?;
+        if len < 4 {
+            return Ok(0);
+        }
+        let mut tmp = vec![0.0f32; (len as usize).min(256)];
+        let count = {
+            let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+            let m = model_arc.lock()?;
+            m.ragdoll_probe_world_bodies(&mut tmp)
+        };
+        if count > 0 {
+            env.set_float_array_region(&out_part_pos4, 0, &tmp[..count * 4])
+                .map_err(|error| {
+                    clear_pending_jni_exception(&env);
+                    BridgeError::InvalidData(format!(
+                        "RagdollSharedProbeBodies: set_float_array_region failed: {error}"
+                    ))
+                })?;
+        }
+        Ok(count as jint)
+    })
+}
+
+/// 批量施加逐部位世界速度增量（[part_index, dvx, dvy, dvz, ...]）
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollSharedApplyImpulses(
+    env: JNIEnv,
+    _class: JClass,
+    model: jlong,
+    impulses4: JFloatArray,
+) {
+    bridge_or("RagdollSharedApplyImpulses", (), || {
+        let buf = read_dynamic_float_array(&env, &impulses4, "RagdollSharedApplyImpulses")?;
+        if buf.len() < 4 {
+            return Ok(());
+        }
+        let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+        let mut m = model_arc.lock()?;
+        m.ragdoll_apply_world_body_impulses(&buf);
+        Ok(())
+    });
+}
+
+/// 对指定模型布娃娃施加世界空间爆炸冲击
+#[no_mangle]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_RagdollSharedApplyExplosion(
+    _env: JNIEnv,
+    _class: JClass,
+    model: jlong,
+    cx: jfloat,
+    cy: jfloat,
+    cz: jfloat,
+    radius: jfloat,
+    tier: jint,
+) {
+    with_model_or("RagdollSharedApplyExplosion", model, (), |m| {
+        m.ragdoll_apply_world_explosion(cx, cy, cz, radius, tier);
+        Ok(())
+    });
 }

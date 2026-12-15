@@ -51,6 +51,8 @@ typedef struct BW_Constraint BW_Constraint;
 #define BW_TAG_PROXY_HEAD  0x10
 #define BW_TAG_PROXY_LEG   0x20
 #define BW_TAG_PROXY_TORSO 0x40
+#define BW_TAG_RAGDOLL_LEG    0x00010000
+#define BW_TAG_RAGDOLL_SHARED 0x01000000
 
 /* ===== 刚体构建信息 ===== */
 typedef struct {

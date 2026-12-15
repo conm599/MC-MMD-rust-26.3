@@ -69,22 +69,41 @@ public final class FrameRenderQueue implements FrameQueueMetricsPort {
         nextSequence = 0L;
     }
 
-    public void flush(MmdDrawDevice device) {
-        Objects.requireNonNull(device, "device");
+    public DrainedBatch drainOrdered() {
         if (requests.isEmpty()) {
-            return;
+            return DrainedBatch.EMPTY;
         }
-
         List<QueuedRequest> queued = new ArrayList<>(requests);
         List<MmdDrawRequest> ordered = selectVisible(queued).stream()
                 .map(QueuedRequest::request)
                 .toList();
         requests.clear();
         nextSequence = 0L;
+        return new DrainedBatch(ordered, queued);
+    }
+
+    public void flush(MmdDrawDevice device) {
+        Objects.requireNonNull(device, "device");
+        DrainedBatch batch = drainOrdered();
+        if (batch.ordered().isEmpty() && batch.leases().isEmpty()) {
+            return;
+        }
         try {
-            device.draw(ordered);
+            if (!batch.ordered().isEmpty()) {
+                device.draw(batch.ordered());
+            }
         } finally {
-            queued.forEach(QueuedRequest::closeLease);
+            batch.closeLeases();
+        }
+    }
+
+    public record DrainedBatch(List<MmdDrawRequest> ordered, List<QueuedRequest> leases) {
+        public static final DrainedBatch EMPTY = new DrainedBatch(List.of(), List.of());
+
+        public void closeLeases() {
+            for (QueuedRequest queued : leases) {
+                queued.closeLease();
+            }
         }
     }
 

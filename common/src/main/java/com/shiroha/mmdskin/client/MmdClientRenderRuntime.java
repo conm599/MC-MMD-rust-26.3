@@ -1,6 +1,7 @@
 // 负责组合模型、动画、帧更新和绘制队列 Module 的客户端运行时。
 package com.shiroha.mmdskin.client;
 
+import com.mojang.renderpearl.api.commands.RenderPass;
 import com.shiroha.mmdskin.bridge.NativePortAdapters;
 import com.shiroha.mmdskin.bridge.NativeRenderDataPorts;
 import com.shiroha.mmdskin.bridge.render.NativeRenderDataPort;
@@ -52,6 +53,7 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
     private final SceneSession scenes;
     private final FirstPersonRuntime firstPerson;
     private final PhysicsBudgetCoordinator physicsBudget = new PhysicsBudgetCoordinator();
+    private FrameRenderQueue.DrainedBatch pendingWorldBatch = FrameRenderQueue.DrainedBatch.EMPTY;
     private long frameId;
     private float frameDeltaSeconds = 1.0F / 20.0F;
 
@@ -186,6 +188,7 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
      * 在设置保存等配置变更后重建所有活跃模型实例，确保物理求解器、胶囊标定与开关状态从干净初态生效。
      */
     public void reloadAllModels() {
+        releasePendingWorldBatch();
         frameQueue.clear();
         firstPerson.reset();
         scenes.releaseLease();
@@ -193,6 +196,7 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
     }
 
     public void beginFrame(float deltaTicks) {
+        releasePendingWorldBatch();
         frameQueue.clear();
         firstPerson.beginFrame();
         physicsBudget.beginFrame(ConfigManager.getMaxPhysicsModelsPerFrame());
@@ -236,6 +240,53 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
         NativePortAdapters.physics().setSpringBaselineOffset(ConfigManager.getPhysicsSpringBaselineOffset());
     }
 
+    /** 在主 RenderPass 打开之前贡献并预上传世界帧顶点/骨骼/uniform，准备紧随固体地形后绘制。 */
+    public void prepareWorldFrame(double cameraX, double cameraY, double cameraZ, int packedLight) {
+        releasePendingWorldBatch();
+        textures.setBudgetBytes(Math.multiplyExact(
+                (long) ConfigManager.getTextureCacheBudgetMB(), 1024L * 1024L));
+        textures.tick();
+        scenes.contribute(cameraX, cameraY, cameraZ, packedLight, frameId, frameDeltaSeconds);
+        RagdollRenderEntrypoint.contribute(cameraX, cameraY, cameraZ, frameId, frameDeltaSeconds);
+        physicsBudget.finishFrame();
+        FrameRenderQueue.DrainedBatch drained = frameQueue.drainOrdered();
+        if (drained.ordered().isEmpty()) {
+            drained.closeLeases();
+            return;
+        }
+        pendingWorldBatch = drained;
+        drawDevice.prepareWorldBatch(drained.ordered());
+    }
+
+    /** 在固体地形/实体之后、半透明水体之前将本帧 MMD 模型录制进打开中的主 RenderPass。 */
+    public boolean recordPreparedWorldFrame(RenderPass pass) {
+        return drawDevice.recordPreparedWorldBatch(pass);
+    }
+
+    /** 主 RenderPass 结束后兜底提交（若未能走主 Pass 录制路径）并释放本帧模型租约。 */
+    public void finishWorldFrame(double cameraX, double cameraY, double cameraZ, int packedLight) {
+        try {
+            if (!pendingWorldBatch.ordered().isEmpty()) {
+                drawDevice.finishPendingWorldBatch();
+                return;
+            }
+            if (frameQueue.size() > 0) {
+                flushWorldFrame(cameraX, cameraY, cameraZ, packedLight);
+            }
+        } finally {
+            pendingWorldBatch.closeLeases();
+            pendingWorldBatch = FrameRenderQueue.DrainedBatch.EMPTY;
+        }
+    }
+
+    private void releasePendingWorldBatch() {
+        drawDevice.clearPendingWorldBatch();
+        if (!pendingWorldBatch.leases().isEmpty()) {
+            pendingWorldBatch.closeLeases();
+            pendingWorldBatch = FrameRenderQueue.DrainedBatch.EMPTY;
+        }
+    }
+
     public void flushWorldFrame(double cameraX, double cameraY, double cameraZ, int packedLight) {
         textures.setBudgetBytes(Math.multiplyExact(
                 (long) ConfigManager.getTextureCacheBudgetMB(), 1024L * 1024L));
@@ -257,6 +308,7 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
 
     @Override
     public synchronized void close() {
+        releasePendingWorldBatch();
         frameQueue.clear();
         inventory.close();
         firstPerson.close();

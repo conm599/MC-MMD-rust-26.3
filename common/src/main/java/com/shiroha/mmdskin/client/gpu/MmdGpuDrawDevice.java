@@ -91,6 +91,7 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
     private long uploadedVertexBytes;
     private long uploadCount;
     private boolean closed;
+    private PendingBatch pendingWorldBatch;
 
     public MmdGpuDrawDevice(NativeRenderDataPort nativeData, TextureRepository textures) {
         this.nativeData = java.util.Objects.requireNonNull(nativeData, "nativeData");
@@ -112,8 +113,61 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
     @Override
     public void draw(List<MmdDrawRequest> orderedRequests) {
         RenderSystem.assertOnRenderThread();
-        if (closed || orderedRequests.isEmpty() || !MmdRenderPipelines.isReady()) {
+        PendingBatch batch = prepareBatch(orderedRequests);
+        if (batch == null) {
             return;
+        }
+        renderBatchInOwnPass(batch);
+    }
+
+    /** 在主 RenderPass 打开前预上传本帧世界模型顶点、骨骼调色板与 uniform 缓冲。 */
+    public void prepareWorldBatch(List<MmdDrawRequest> orderedRequests) {
+        RenderSystem.assertOnRenderThread();
+        clearPendingWorldBatch();
+        pendingWorldBatch = prepareBatch(orderedRequests);
+    }
+
+    /** 在实体与水体之间把已预准备的绘制命令录制进当前打开的主 RenderPass。 */
+    public boolean recordPreparedWorldBatch(RenderPass pass) {
+        RenderSystem.assertOnRenderThread();
+        PendingBatch batch = pendingWorldBatch;
+        if (closed || batch == null || batch.recorded || pass == null) {
+            return false;
+        }
+        RenderSystem.bindDefaultUniforms(pass);
+        for (int index = 0; index < batch.draws.size(); index++) {
+            submit(pass, batch.draws.get(index), index, batch.fallbackView, batch.sampler);
+        }
+        batch.recorded = true;
+        return true;
+    }
+
+    /** 主 RenderPass 结束后兜底提交（若未能提前录制进主 Pass）并释放本帧纹理租约。 */
+    public void finishPendingWorldBatch() {
+        RenderSystem.assertOnRenderThread();
+        PendingBatch batch = pendingWorldBatch;
+        pendingWorldBatch = null;
+        if (batch == null) {
+            return;
+        }
+        if (!batch.recorded && !closed) {
+            renderBatchInOwnPass(batch);
+            return;
+        }
+        closeTextureLeases(batch.draws);
+    }
+
+    public void clearPendingWorldBatch() {
+        PendingBatch stale = pendingWorldBatch;
+        pendingWorldBatch = null;
+        if (stale != null) {
+            closeTextureLeases(stale.draws);
+        }
+    }
+
+    private PendingBatch prepareBatch(List<MmdDrawRequest> orderedRequests) {
+        if (closed || orderedRequests.isEmpty() || !MmdRenderPipelines.isReady()) {
+            return null;
         }
 
         // 先校验渲染目标再录制任何 GPU 上传命令，避免目标无效时早退留下未提交的 encoder 命令或前进 GpuMesh revision。
@@ -130,19 +184,21 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
             depth = target.hasDepth() ? target.getDepthTextureView() : null;
         }
         if (color == null || color.isClosed() || depth == null || depth.isClosed()) {
-            return;
+            return null;
         }
 
         CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
         GpuTexture fallback = whiteTexture(encoder);
+        GpuTextureView fallbackView = textureView(fallback);
+        GpuSampler boundSampler = sampler();
         FrameUniforms uniforms = FrameUniforms.capture();
+        purgeTextureViews();
         List<PreparedDraw> draws = prepare(orderedRequests, encoder, fallback, uniforms, isTargetOverride);
         if (draws.isEmpty()) {
             encoder.submit();
-            return;
+            return null;
         }
         draws.sort(DRAW_ORDER);
-        purgeTextureViews();
 
         // 26.3 的 uniform 全部通过 uniform buffer 绑定，必须在打开 Render Pass 之前写完。
         //
@@ -155,29 +211,30 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
         // （没有 Java 崩溃报告）。
         Matrix4f viewMatrix = RenderSystem.getModelViewMatrixCopy();
         writeDrawUniforms(encoder, draws, uniforms, viewMatrix);
+        encoder.submit();
+        return new PendingBatch(draws, fallbackView, boundSampler, color, depth, isTargetOverride);
+    }
 
-        // 与 vanilla 主 pass 完全一致地用 6 参重载建 pass：
-        //   createRenderPass(label, colorView, Optional.empty(), depthView, OptionalDouble.empty())
-        // 原版主 pass（LevelRenderer.lambda$addMainPass$0）就是这么建的，
-        // 走 RenderPassDescriptor 构建器会与原版在深度附件的处理上产生差异，
-        // 表现为 MMD 模型无视地形遮挡、直接盖在方块上。
+    private void renderBatchInOwnPass(PendingBatch batch) {
+        if (batch.color.isClosed() || batch.depth.isClosed()) {
+            closeTextureLeases(batch.draws);
+            return;
+        }
+        CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
         try (RenderPass pass = encoder.createRenderPass(
-                () -> isTargetOverride ? "MMD inventory PiP pass" : "MMD entity pass",
+                () -> batch.isTargetOverride ? "MMD inventory PiP pass" : "MMD entity pass",
                 RenderPassLayouts.COLOR_DEPTH,
-                color,
+                batch.color,
                 java.util.Optional.empty(),
-                depth,
+                batch.depth,
                 java.util.OptionalDouble.empty())) {
             RenderSystem.bindDefaultUniforms(pass);
-            for (int index = 0; index < draws.size(); index++) {
-                submit(pass, draws.get(index), index, fallback);
+            for (int index = 0; index < batch.draws.size(); index++) {
+                submit(pass, batch.draws.get(index), index, batch.fallbackView, batch.sampler);
             }
         } finally {
-            // 26.3 的 CommandEncoder 是"记录式"的：不调用 submit()，这一帧录进去的
-            // 顶点/骨骼/uniform 上传和整个 RenderPass 都不会真正下发到 GPU。
-            // 26.3 移植时漏了这一句 → MMD 模型完全不渲染。
             encoder.submit();
-            closeTextureLeases(draws);
+            closeTextureLeases(batch.draws);
         }
     }
 
@@ -206,18 +263,19 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
                     }
                     TextureLease textureLease = acquireTexture(request, mesh, commandIndex, command);
                     GpuTexture texture = texture(textureLease, fallback);
+                    GpuTextureView resolvedView = textureView(texture);
                     boolean transparent = requiresTransparentPipeline(request.transparent(), command);
                     double distanceSquared = commandDistanceSquared(modelMatrix, command);
                     boolean toon = isToon(request.pipeline());
                     draws.add(new PreparedDraw(request, modelMatrix, mesh, command, commandIndex,
                             selectMainPipeline(request.pipeline(), command, transparent),
-                            texture, textureLease, transparent, distanceSquared, sequence++, false, guiContext));
+                            resolvedView, textureLease, transparent, distanceSquared, sequence++, false, guiContext));
                     if (!guiContext && toon && uniforms.outlineEnabled()
                             && (command.flags() & NativeDrawCommand.FLAG_OUTLINE) != 0
                             && mesh.outlineIndexBuffer != null) {
                         draws.add(new PreparedDraw(request, modelMatrix, mesh, command, commandIndex,
                                 PipelineVariant.TOON_OUTLINE,
-                                texture, null, transparent, distanceSquared, sequence++, true, false));
+                                resolvedView, null, transparent, distanceSquared, sequence++, true, false));
                     }
                 }
             } catch (RuntimeException exception) {
@@ -336,7 +394,8 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
         return uniformBuffer;
     }
 
-    private void submit(RenderPass pass, PreparedDraw draw, int slot, GpuTexture fallback) {
+    private void submit(RenderPass pass, PreparedDraw draw, int slot,
+                        GpuTextureView fallbackView, GpuSampler boundSampler) {
         NativeDrawCommand command = draw.command();
         GpuMesh mesh = draw.mesh();
         CompiledRenderPipeline pipeline = MmdRenderPipelines.compiledPipeline(draw.pipeline(), mesh.gpuSkinning);
@@ -353,10 +412,10 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
             pass.setUniform(MmdRenderPipelines.MMD_BONES_BLOCK,
                     mesh.boneBuffer.slice((long) draw.commandIndex() * BONE_SLOT_BYTES, BONE_SLOT_BYTES));
         }
-        GpuTexture texture = draw.texture() == null ? fallback : draw.texture();
-        GpuTextureView view = textureView(texture);
-        if (view != null) {
-            pass.setUniform("Sampler0", view, sampler());
+        GpuTextureView view = draw.textureView() == null || draw.textureView().isClosed()
+                ? fallbackView : draw.textureView();
+        if (view != null && !view.isClosed()) {
+            pass.setUniform("Sampler0", view, boundSampler);
         }
         pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
         pass.setIndexBuffer(draw.outline() ? mesh.outlineIndexBuffer : mesh.indexBuffer, mesh.indexType);
@@ -518,6 +577,7 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
             return;
         }
         closed = true;
+        clearPendingWorldBatch();
         meshes.values().forEach(GpuMesh::close);
         meshes.clear();
         for (GpuTextureView view : textureViews.values()) {
@@ -762,13 +822,33 @@ public final class MmdGpuDrawDevice implements MmdDrawDevice, ModelGpuMetricsPor
             NativeDrawCommand command,
             int commandIndex,
             PipelineVariant pipeline,
-            GpuTexture texture,
+            GpuTextureView textureView,
             TextureLease textureLease,
             boolean transparent,
             double distanceSquared,
             long sequence,
             boolean outline,
             boolean guiContext) {
+    }
+
+    private static final class PendingBatch {
+        final List<PreparedDraw> draws;
+        final GpuTextureView fallbackView;
+        final GpuSampler sampler;
+        final GpuTextureView color;
+        final GpuTextureView depth;
+        final boolean isTargetOverride;
+        boolean recorded;
+
+        PendingBatch(List<PreparedDraw> draws, GpuTextureView fallbackView, GpuSampler sampler,
+                     GpuTextureView color, GpuTextureView depth, boolean isTargetOverride) {
+            this.draws = draws;
+            this.fallbackView = fallbackView;
+            this.sampler = sampler;
+            this.color = color;
+            this.depth = depth;
+            this.isTargetOverride = isTargetOverride;
+        }
     }
 
     private record TargetOverride(GpuTextureView color, GpuTextureView depth) {

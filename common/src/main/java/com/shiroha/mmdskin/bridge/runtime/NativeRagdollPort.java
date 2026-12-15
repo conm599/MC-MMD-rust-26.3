@@ -4,7 +4,7 @@ package com.shiroha.mmdskin.bridge.runtime;
 /**
  * 死亡布娃娃 native 能力边界。
  *
- * <p>{@link #enterRagdoll} 的 params 固定 16 float，契约（0 值段回退引擎默认，
+ * <p>{@link #enterRagdoll} 的 params 支持 20 float（兼容 16 float），契约（0 值段回退引擎默认，
  * 默认值见 Rust 侧 ragdoll/spec.rs 与 ragdoll/mod.rs）：
  * <ul>
  *   <li>[0] 模型局部地面高度（实体脚底相对模型原点，已除以单位换算 {@code unitToMeter}）</li>
@@ -21,6 +21,8 @@ package com.shiroha.mmdskin.bridge.runtime;
  *   <li>[13] 手臂关节限位乘数（0 → 0.8）</li>
  *   <li>[14] 世界米 → 模型单位换算 {@code unitToMeter}（= 0.09 × 用户模型缩放；速度换算用）</li>
  *   <li>[15] 随机倒地扰动种子（0 = 关闭随机；&gt;0 = 开启随机，传入正整数种子）</li>
+ *   <li>[16] 世界物理交互开关（0 = 隔离独立世界；&gt;0.5 = 进入原生共享世界）</li>
+ *   <li>[17-19] 尸体原点相对共享世界基准锚点的偏移（世界米：x, y, z）</li>
  * </ul>
  */
 public interface NativeRagdollPort {
@@ -57,5 +59,43 @@ public interface NativeRagdollPort {
     /** 查询布娃娃身体中心点相对模型原点的局部偏移（out3: x, y, z），未激活返回 false。 */
     default boolean getRagdollCenterOffset(long modelHandle, float[] out3) {
         return false;
+    }
+
+    /** 配置原生共享布娃娃世界开关、档位（0=LOW, 1=MEDIUM, 2=HIGH）与相对世界底面高度。 */
+    default void configureSharedWorld(boolean enabled, int tier, float minWorldY) {
+    }
+
+    /** 同步静态方块碰撞盒（每盒 6 float：minX, minY, minZ, maxX, maxY, maxZ，相对锚点坐标）。 */
+    default void syncSharedTerrain(float[] aabbs) {
+    }
+
+    /** 同步动态生物/玩家运动学碰撞胶囊（每实体 8 float：cx, cy, cz, radius, halfHeight, vx, vy, vz）。 */
+    default void syncSharedEntities(float[] entities) {
+    }
+
+    /** 推进一次原生共享布娃娃世界步进（每帧统一调用一次）。 */
+    default void stepSharedWorld(float deltaSeconds) {
+    }
+
+    /** 清空原生共享布娃娃世界。 */
+    default void clearSharedWorld() {
+    }
+
+    /** 查询该布娃娃在共享世界中是否被外力/爆炸/流体唤醒（同步清除单次标记）。 */
+    default boolean isSharedRagdollWoken(long modelHandle) {
+        return false;
+    }
+
+    /** 采样该布娃娃 16 个刚体中心（[partIndex, relX, relY, relZ] * 16）；返回实际写入刚体数。 */
+    default int probeSharedWorldBodies(long modelHandle, float[] outPartPos4) {
+        return 0;
+    }
+
+    /** 对该布娃娃 16 个刚体施加流体浮力/水流与阻尼冲量（[partIndex, dvx, dvy, dvz] * 16）。 */
+    default void applySharedWorldBodyImpulses(long modelHandle, float[] impulses4) {
+    }
+
+    /** 对该布娃娃施加爆炸冲击波（位置相对世界锚点）。 */
+    default void applySharedWorldExplosion(long modelHandle, float cx, float cy, float cz, float radius, int tier) {
     }
 }

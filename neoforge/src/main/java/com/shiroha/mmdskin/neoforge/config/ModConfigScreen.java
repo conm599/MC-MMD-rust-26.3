@@ -17,6 +17,8 @@ import me.shedaniel.clothconfig2.api.AbstractConfigListEntry;
 import me.shedaniel.clothconfig2.api.ConfigBuilder;
 import me.shedaniel.clothconfig2.api.ConfigCategory;
 import me.shedaniel.clothconfig2.api.ConfigEntryBuilder;
+import me.shedaniel.clothconfig2.api.Requirement;
+import me.shedaniel.clothconfig2.gui.entries.BooleanListEntry;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.apache.logging.log4j.LogManager;
@@ -588,6 +590,29 @@ public final class ModConfigScreen {
                 .setSaveConsumer(value -> data.ragdollAutoFreezeAndLodEnabled = value)
                 .build());
 
+        BooleanListEntry worldInteractionEntry = entryBuilder
+                .startBooleanToggle(
+                        Component.translatable("gui.mmdskin.mod_settings.ragdoll_world_interaction"),
+                        data.ragdollWorldInteractionEnabled)
+                .setDefaultValue(false)
+                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_world_interaction.tooltip"))
+                .setSaveConsumer(value -> data.ragdollWorldInteractionEnabled = value)
+                .build();
+        category.addEntry(worldInteractionEntry);
+
+        category.addEntry(entryBuilder
+                .startIntSlider(
+                        Component.translatable("gui.mmdskin.mod_settings.ragdoll_world_interaction_tier"),
+                        worldInteractionTierIndex(data.ragdollWorldInteractionTier), 0, 2)
+                .setDefaultValue(1)
+                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_world_interaction_tier.tooltip"))
+                .setTextGetter(value -> Component.translatable(
+                        WORLD_INTERACTION_TIER_LABEL_KEYS[Math.max(0, Math.min(2, value.intValue()))]))
+                .setRequirement(Requirement.isTrue(worldInteractionEntry))
+                .setSaveConsumer(value -> data.ragdollWorldInteractionTier =
+                        WORLD_INTERACTION_TIER_VALUES[Math.max(0, Math.min(2, value.intValue()))])
+                .build());
+
         // 这项 Cloth Config 版本没有下拉控件：保留模式用 int 滑条 0-2 映射三种模式
         category.addEntry(entryBuilder
                 .startIntSlider(
@@ -701,12 +726,33 @@ public final class ModConfigScreen {
         return 0;
     }
 
+    /** 世界物理交互性能档位：与 ConfigData.ragdollWorldInteractionTier 一一对应。 */
+    private static final String[] WORLD_INTERACTION_TIER_VALUES = {"LOW", "MEDIUM", "HIGH"};
+    private static final String[] WORLD_INTERACTION_TIER_LABEL_KEYS = {
+        "gui.mmdskin.mod_settings.ragdoll_world_interaction_tier.low",
+        "gui.mmdskin.mod_settings.ragdoll_world_interaction_tier.medium",
+        "gui.mmdskin.mod_settings.ragdoll_world_interaction_tier.high"
+    };
+
+    private static int worldInteractionTierIndex(String tier) {
+        for (int i = 0; i < WORLD_INTERACTION_TIER_VALUES.length; i++) {
+            if (WORLD_INTERACTION_TIER_VALUES[i].equalsIgnoreCase(tier)) {
+                return i;
+            }
+        }
+        return 1;
+    }
+
     static void saveConfig(ConfigData data) {
         int rapidDeathCount = Math.max(0, data.debugRapidDeathCount);
         data.debugRapidDeathCount = 0;
         cleanupInvalidMobReplacements(data);
         MmdSkinConfig.save();
         applyPhysicsConfig(data);
+        NativePortAdapters.ragdoll().configureSharedWorld(
+                data.ragdollWorldInteractionEnabled,
+                worldInteractionTierIndex(data.ragdollWorldInteractionTier),
+                -64.0f);
         MmdClientRenderRuntime.currentIfInstalled().ifPresent(MmdClientRenderRuntime::reloadAllModels);
         if (rapidDeathCount > 0) {
             RapidDeathTestController.getInstance().start(rapidDeathCount);

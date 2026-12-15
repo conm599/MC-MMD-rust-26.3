@@ -86,7 +86,7 @@ public final class NeoForgeRenderAdapter {
         try {
             modelViewStack.identity();
             modelViewStack.mul(viewRotationMatrix(event));
-            runtime.flushWorldFrame(
+            runtime.finishWorldFrame(
                     camera.x, camera.y, camera.z, FULL_BRIGHT_PACKED_LIGHT);
         } finally {
             modelViewStack.popMatrix();

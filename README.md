@@ -8,7 +8,6 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-> 26.3 移植说明见 [PORTING-26.3-STATUS.md](PORTING-26.3-STATUS.md)。
 > 上游 1.21.5 原作见 [shiroha-233/MC-MMD-rust](https://github.com/shiroha-233/MC-MMD-rust)。
 
 ## 功能特性
@@ -58,7 +57,6 @@
 | **NeoForge** | ✅ 已实机验证 | NeoForge 26.4.0.31-beta + ModDevGradle 2.0.150 |
 
 两个平台的实现语义等价，共用同一份 `common/` 源码。
-NeoForge 端的构建与 API 迁移细节见 [neoforge/README-26.3.md](neoforge/README-26.3.md)。
 
 ## 使用教程
 

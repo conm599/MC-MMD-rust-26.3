@@ -27,7 +27,9 @@
     "EntityMixin",
     "GuiEntityRendererMixin",
     "PictureInPictureRendererMixin",
-    "EntityRenderersMixin"
+    "EntityRenderersMixin",
+    "LevelRendererMixin",
+    "ClientPacketListenerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

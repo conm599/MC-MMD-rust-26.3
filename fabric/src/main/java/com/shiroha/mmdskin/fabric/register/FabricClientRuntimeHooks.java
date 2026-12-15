@@ -114,7 +114,7 @@ final class FabricClientRuntimeHooks {
             }
             MmdClientRenderRuntime runtime = MmdClientRenderRuntime.current();
             Vec3 camera = context.gameRenderer().mainCamera().position();
-            runtime.flushWorldFrame(
+            runtime.finishWorldFrame(
                     camera.x, camera.y, camera.z, FULL_BRIGHT_PACKED_LIGHT);
         });
     }
