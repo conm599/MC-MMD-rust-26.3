@@ -4,9 +4,12 @@ package com.shiroha.mmdskin.mixin.fabric;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.compat.vr.VRArmHider;
+import com.shiroha.mmdskin.config.ConfigManager;
 import com.shiroha.mmdskin.config.UIConstants;
 import com.shiroha.mmdskin.fabric.compat.YsmCompat;
+import com.shiroha.mmdskin.player.ragdoll.RagdollManager;
 import com.shiroha.mmdskin.ui.network.PlayerModelSyncManager;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.ItemInHandRenderer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
@@ -61,9 +64,20 @@ public abstract class ItemInHandRendererMixin {
             return;
         }
 
+        RagdollManager ragdoll = RagdollManager.getInstance();
+        if (ragdoll.isDeathCamObserve()) {
+            ci.cancel();
+            return;
+        }
+
         var runtime = MmdClientRenderRuntime.currentIfInstalled().orElse(null);
-        if (runtime != null && runtime.firstPerson().session().desktopActive()
-                && hasMmdModel && !useVanillaModel) {
+        Minecraft minecraft = Minecraft.getInstance();
+        boolean hideForFirstPersonMmd = hasMmdModel && !useVanillaModel
+                && ((runtime != null && runtime.firstPerson().session().desktopActive())
+                || (ConfigManager.isFirstPersonModelEnabled()
+                        && minecraft.options.getCameraType().isFirstPerson()
+                        && (player.isDeadOrDying() || ragdoll.shouldSuppressEntityRender(player))));
+        if (hideForFirstPersonMmd) {
             ci.cancel();
         }
     }

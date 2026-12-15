@@ -2,6 +2,7 @@
 package com.shiroha.mmdskin.mixin.fabric;
 
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
+import com.shiroha.mmdskin.client.firstperson.FirstPersonCamera;
 import com.shiroha.mmdskin.fabric.compat.YsmCompat;
 import com.shiroha.mmdskin.player.ragdoll.RagdollManager;
 import com.shiroha.mmdskin.stage.client.camera.MMDCameraController;
@@ -52,6 +53,16 @@ public abstract class CameraMixin {
      * 否则 {@code Camera.upVector()} 会和相机朝向自相矛盾。
      */
     @Shadow
+    private float xRot;
+
+    @Shadow
+    private float yRot;
+
+    @Shadow
+    @Final
+    private Vector3f forwards;
+
+    @Shadow
     @Final
     private Vector3f up;
 
@@ -79,11 +90,24 @@ public abstract class CameraMixin {
                     target = "Lnet/minecraft/client/Camera;alignWithEntity(F)V",
                     shift = At.Shift.AFTER))
     private void onCameraAligned(DeltaTracker deltaTracker, CallbackInfo callback) {
-        // 死亡观战相机接管（优先级最高：高于舞台相机与第一人称 MMD 相机）。
-        // 26.3 里 Camera.setup 已被拆成 update(DeltaTracker)，alignWithEntity 之后
-        // 才 setPosition/setRotation，这里覆盖后 prepareCullFrustum / setupPerspective
-        // 用的都是新的相机位姿，不会出现"相机在别处、裁剪还在原地"的错位。
-        double[] deathCam = RagdollManager.getInstance().deathCamTarget();
+        // 死亡灵魂出窍相机接管（优先级最高：高于舞台相机与第一人称 MMD 相机）。
+        RagdollManager ragdoll = RagdollManager.getInstance();
+        if (ragdoll.isDeathCamObserve()) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.options != null) {
+                ragdoll.stepDeathCamFlight(
+                        mmd$isKeyMappingDown(mc, mc.options.keyUp),
+                        mmd$isKeyMappingDown(mc, mc.options.keyDown),
+                        mmd$isKeyMappingDown(mc, mc.options.keyLeft),
+                        mmd$isKeyMappingDown(mc, mc.options.keyRight),
+                        mmd$isKeyMappingDown(mc, mc.options.keyJump),
+                        mmd$isKeyMappingDown(mc, mc.options.keyShift),
+                        mmd$isKeyMappingDown(mc, mc.options.keySprint),
+                        com.mojang.blaze3d.platform.InputConstants.isKeyDown(
+                                mc.getWindow(), com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE));
+            }
+        }
+        double[] deathCam = ragdoll.deathCamTarget();
         if (deathCam != null) {
             setPosition(deathCam[0], deathCam[1], deathCam[2]);
             setRotation((float) deathCam[3], (float) deathCam[4]);
@@ -125,22 +149,44 @@ public abstract class CameraMixin {
         if (runtime == null) {
             return;
         }
+        float deltaTicks = deltaTracker.getGameTimeDeltaTicks();
+        float deltaSeconds = (Float.isFinite(deltaTicks) && deltaTicks >= 0.0F)
+                ? Math.clamp(deltaTicks / 20.0F, 0.0F, 0.25F)
+                : 0.0F;
+        if (!detached && entity instanceof LocalPlayer) {
+            var corpsePose = RagdollManager.getInstance()
+                    .resolveFirstPersonCorpseCameraPose(entity, runtime.frameId() + 1L, deltaSeconds);
+            if (corpsePose.isPresent()) {
+                mmd$applyCameraPose(corpsePose.get());
+                return;
+            }
+        }
         if (!detached && entity instanceof LocalPlayer localPlayer) {
             runtime.firstPerson().localModels().syncEyeAnchorBeforeCamera(
                     Minecraft.getInstance(),
                     partialTick,
-                    deltaTracker.getGameTimeDeltaTicks(),
+                    deltaTicks,
                     runtime.frameId() + 1L,
                     YsmCompat.isYsmActive(localPlayer));
         }
         runtime.firstPerson().camera()
                 .resolve(entity, partialTick, detached)
-                .ifPresent(pose -> {
-                    setPosition(pose.position().x, pose.position().y, pose.position().z);
-                    if (pose.applyRotation()) {
-                        setRotation(pose.yaw(), pose.pitch());
-                    }
-                });
+                .ifPresent(this::mmd$applyCameraPose);
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private void mmd$applyCameraPose(FirstPersonCamera.CameraPose pose) {
+        setPosition(pose.position().x, pose.position().y, pose.position().z);
+        if (pose.orientation() != null) {
+            this.xRot = pose.pitch();
+            this.yRot = pose.yaw();
+            this.rotation().set(pose.orientation());
+            this.forwards.set(0.0F, 0.0F, -1.0F).rotate(pose.orientation());
+            this.up.set(0.0F, 1.0F, 0.0F).rotate(pose.orientation());
+            this.left.set(-1.0F, 0.0F, 0.0F).rotate(pose.orientation());
+        } else if (pose.applyRotation()) {
+            setRotation(pose.yaw(), pose.pitch());
+        }
     }
 
     /**
@@ -203,11 +249,31 @@ public abstract class CameraMixin {
      * 因此要接管真正的 3D 视角，必须改 {@code calculateFov} 的返回值——
      * 只改 {@code getFov()} 只会影响 HUD（投影矩阵用的是字段，不是 getFov()）。
      */
+    @Inject(method = "extractRenderState", at = @At("TAIL"))
+    private void onExtractRenderState(net.minecraft.client.renderer.state.level.CameraRenderState state,
+                                      float partialTick, CallbackInfo ci) {
+        if (RagdollManager.getInstance().isDeathCamObserve()) {
+            state.smartCull = false;
+        }
+    }
+
     @Inject(method = "calculateFov", at = @At("RETURN"), cancellable = true, require = 0)
     private void onCalculateFov(float partialTick, CallbackInfoReturnable<Float> cir) {
         MMDCameraController controller = MMDCameraController.getInstance();
         if (controller.isActive()) {
             cir.setReturnValue(controller.getCameraFov());
         }
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private static boolean mmd$isKeyMappingDown(Minecraft mc, net.minecraft.client.KeyMapping mapping) {
+        if (mapping == null || mapping.isUnbound()) {
+            return false;
+        }
+        com.mojang.blaze3d.platform.InputConstants.Key key = ((KeyMappingAccessor) mapping).mmd$getBoundKey();
+        if (key.getType() != com.mojang.blaze3d.platform.InputConstants.Type.KEYSYM) {
+            return false;
+        }
+        return com.mojang.blaze3d.platform.InputConstants.isKeyDown(mc.getWindow(), key.getValue());
     }
 }

@@ -25,6 +25,14 @@ public abstract class MouseHandlerMixin {
 
     @Shadow private double accumulatedDX;
     @Shadow private double accumulatedDY;
+    @Shadow @org.spongepowered.asm.mixin.Final private Minecraft minecraft;
+    @Shadow private boolean mouseGrabbed;
+    @Shadow private boolean ignoreFirstMove;
+    @Shadow private double xpos;
+    @Shadow private double ypos;
+
+    @Shadow
+    public abstract void releaseMouse();
 
     /**
      * 鼠标位置的 GUI 坐标换算 —— 直接借用游戏自己的实现。
@@ -56,19 +64,29 @@ public abstract class MouseHandlerMixin {
 
     @Inject(method = "onButton", at = @At("HEAD"), cancellable = true)
     private void onButton(long window, MouseButtonInfo button, int action, CallbackInfo ci) {
-        if (action == 1 && button.button() == InputConstants.MOUSE_BUTTON_LEFT
-                && DeathScreenButtons.isHijackedDeathScreen(Minecraft.getInstance())) {
-            // 死亡屏劫持：右下角两个按钮（自由观战 / 复活），点哪个做哪个。
-            // 26.3 的输入层会在把事件派发到 Screen 之前消费掉整个点击序列，
-            // 所以判定必须留在原始输入层，Screen 里的按钮拿不到点击。
-            Minecraft minecraft = Minecraft.getInstance();
+        Minecraft minecraft = this.minecraft;
+        RagdollManager ragdoll = RagdollManager.getInstance();
+        boolean hijackedDeath = DeathScreenButtons.isHijackedDeathScreen(minecraft);
+        if (hijackedDeath && ragdoll.isDeathCamObserve()) {
+            if (action == 1 && button.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
+                ragdoll.exitDeathCamObserve();
+                if (this.mouseGrabbed) {
+                    this.releaseMouse();
+                }
+            }
+            ci.cancel();
+            return;
+        }
+        if (action == 1 && button.button() == InputConstants.MOUSE_BUTTON_LEFT && hijackedDeath) {
+            // 死亡屏劫持：右下角两个按钮（灵魂出窍 / 复活），点哪个做哪个。
             net.minecraft.client.gui.screens.Screen screen = minecraft.gui.screen();
             int index = DeathScreenButtons.indexAt(
                     getScaledXPos(minecraft.getWindow()), getScaledYPos(minecraft.getWindow()),
                     screen.width, screen.height);
             if (index >= 0) {
                 if (DeathScreenButtons.actionOf(index) == DeathScreenButtons.Action.FREE_LOOK) {
-                    RagdollManager.getInstance().toggleDeathCamObserve();
+                    ragdoll.toggleDeathCamObserve();
+                    mmd$syncDeathCamCursorGrab();
                 } else {
                     minecraft.player.respawn();
                     minecraft.gui.setScreen(null);
@@ -122,9 +140,39 @@ public abstract class MouseHandlerMixin {
         ci.cancel();
     }
 
+    @Inject(method = "handleAccumulatedMovement", at = @At("HEAD"))
+    private void onDeathCamSyncGrab(CallbackInfo ci) {
+        mmd$syncDeathCamCursorGrab();
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private void mmd$syncDeathCamCursorGrab() {
+        RagdollManager ragdoll = RagdollManager.getInstance();
+        boolean hijackedDeath = DeathScreenButtons.isHijackedDeathScreen(this.minecraft);
+        if (ragdoll.isDeathCamObserve() && hijackedDeath) {
+            if (this.minecraft.isWindowActive()) {
+                if (!this.mouseGrabbed) {
+                    this.mouseGrabbed = true;
+                    com.mojang.blaze3d.platform.Window window = this.minecraft.getWindow();
+                    this.xpos = window.getScreenWidth() / 2.0;
+                    this.ypos = window.getScreenHeight() / 2.0;
+                    this.ignoreFirstMove = true;
+                    this.accumulatedDX = 0.0;
+                    this.accumulatedDY = 0.0;
+                    InputConstants.grabOrReleaseMouse(window, InputConstants.CURSOR_DISABLED, this.xpos, this.ypos);
+                }
+            } else if (this.mouseGrabbed) {
+                this.releaseMouse();
+            }
+        } else if (hijackedDeath && this.mouseGrabbed) {
+            this.releaseMouse();
+        }
+    }
+
     @Inject(method = "turnPlayer", at = @At("HEAD"), cancellable = true)
     private void onStageTurnPlayer(double partialTick, CallbackInfo ci) {
-        if (MMDCameraController.getInstance().shouldBlockInput()) {
+        if (MMDCameraController.getInstance().shouldBlockInput()
+                || RagdollManager.getInstance().isDeathCamObserve()) {
             this.accumulatedDX = 0.0;
             this.accumulatedDY = 0.0;
             ci.cancel();
