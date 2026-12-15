@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="common/src/main/resources/assets/icon.png" alt="MCMMD！GO" width="160" />
+</p>
+
 # MCMMD！GO
 
 面向 Minecraft **26.4** 的 MMD（MikuMikuDance）模型、动画和物理模组。
