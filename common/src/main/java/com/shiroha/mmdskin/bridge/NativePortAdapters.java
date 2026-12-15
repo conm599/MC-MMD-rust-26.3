@@ -406,6 +406,52 @@ public final class NativePortAdapters {
         }
 
         @Override
+        public void configureSharedWorld(boolean enabled, int tier, float minWorldY) {
+            NativeBindings.RagdollSharedSetConfig(enabled, tier, minWorldY);
+        }
+
+        @Override
+        public void syncSharedTerrain(float[] aabbs) {
+            NativeBindings.RagdollSharedSyncTerrain(aabbs);
+        }
+
+        @Override
+        public void syncSharedEntities(float[] entities) {
+            NativeBindings.RagdollSharedSyncEntities(entities);
+        }
+
+        @Override
+        public void stepSharedWorld(float deltaSeconds) {
+            NativeBindings.RagdollSharedStep(deltaSeconds);
+        }
+
+        @Override
+        public void clearSharedWorld() {
+            NativeBindings.RagdollSharedClear();
+        }
+
+        @Override
+        public boolean isSharedRagdollWoken(long modelHandle) {
+            return NativeBindings.RagdollSharedIsWoken(modelHandle);
+        }
+
+        @Override
+        public int probeSharedWorldBodies(long modelHandle, float[] outPartPos4) {
+            return NativeBindings.RagdollSharedProbeBodies(modelHandle, outPartPos4);
+        }
+
+        @Override
+        public void applySharedWorldBodyImpulses(long modelHandle, float[] impulses4) {
+            NativeBindings.RagdollSharedApplyImpulses(modelHandle, impulses4);
+        }
+
+        @Override
+        public void applySharedWorldExplosion(long modelHandle, float cx, float cy, float cz,
+                                              float radius, int tier) {
+            NativeBindings.RagdollSharedApplyExplosion(modelHandle, cx, cy, cz, radius, tier);
+        }
+
+        @Override
         public void applyTrackingInput(long modelHandle, float[] trackingData) {
             NativeBindings.SetVRTrackingData(modelHandle, trackingData);
         }

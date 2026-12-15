@@ -10,20 +10,28 @@
 //! 随后 MMD 物理（头发/衣物/配饰）照常运行 —— 它们的 FollowBone 刚体
 //! 读到的就是布娃娃驱动后的姿势，因此自动挂在新身体姿态上。
 
+pub mod shared_world;
 pub mod spec;
 
-use glam::{Mat4, Vec3};
+use std::sync::{Arc, Mutex};
+
+use glam::{Mat4, Quat, Vec3};
 
 use crate::physics::bullet_ffi::{
     BulletConstraint, BulletRigidBody, BulletShape, BulletWorld, RigidBodyInfo,
-    BT_CONSTRAINT_STOP_CFM, BT_CONSTRAINT_STOP_ERP,
+    ACTIVE_TAG, BT_CONSTRAINT_STOP_CFM, BT_CONSTRAINT_STOP_ERP, BW_TAG_RAGDOLL_LEG,
+    BW_TAG_RAGDOLL_SHARED, ISLAND_SLEEPING,
 };
 use crate::physics::inv_z;
 use crate::skeleton::BoneManager;
 
+use shared_world::{
+    SharedRagdollTier, SharedRagdollWorld, SharedRagdollWorldInner,
+    GROUP_ENTITY, GROUP_RAGDOLL_CORE, GROUP_RAGDOLL_MINOR, GROUP_WORLD,
+};
 use spec::{
     auto_fit_legs, build_spec, compute_model_basis_rh, count_dominant_vertices, match_mmd_bones,
-    measure_radii, BODY_COUNT, UNIT_TO_M,
+    measure_radii, BODY_COUNT, CHEST, HEAD, L_UPPER_LEG, PELVIS, R_UPPER_LEG, UNIT_TO_M, UPPER_CHEST,
 };
 
 /// 布娃娃参数（JNI RagdollEnable 传入，缺省值 = lab 手感）
@@ -58,6 +66,12 @@ pub struct RagdollParams {
     pub unit_to_m: f32,
     /// 随机倒地扰动种子（0 = 关闭随机；>0 = 施加随机倾倒方向与肢体微扰）
     pub random_seed: u32,
+    /// 是否加入全局共享物理世界（世界交互开启时为 true）
+    pub world_interaction_enabled: bool,
+    /// 尸体模型原点相对全局物理锚点的坐标（右手世界米制）
+    pub world_origin_rel: Vec3,
+    /// 尸体模型绕 Y 轴朝向（弧度，与 params[4] 一致）
+    pub yaw_radians: f32,
 }
 
 impl Default for RagdollParams {
@@ -76,6 +90,9 @@ impl Default for RagdollParams {
             arm_limit: 0.8,
             unit_to_m: UNIT_TO_M,
             random_seed: 0,
+            world_interaction_enabled: false,
+            world_origin_rel: Vec3::ZERO,
+            yaw_radians: 0.0,
         }
     }
 }
@@ -121,7 +138,8 @@ struct RagdollJoint {
 
 /// 布娃娃实例
 pub struct MmdRagdoll {
-    world: BulletWorld,
+    world: Option<BulletWorld>,
+    shared_world: Option<Arc<Mutex<SharedRagdollWorldInner>>>,
     bodies: Vec<RagdollBody>,
     /// part_index -> bodies 下标
     body_index_by_part: [Option<usize>; BODY_COUNT],
@@ -130,11 +148,37 @@ pub struct MmdRagdoll {
     #[allow(dead_code)]
     ground_shape: Option<BulletShape>,
     ground_y: f32,
+    origin_rel: Vec3,
+    yaw_radians: f32,
     params: RagdollParams,
     /// 接管的骨骼索引集合（BoneSet 持久跳过用）
     ragdoll_bone_indices: std::collections::HashSet<usize>,
     fps: f32,
     max_substeps: i32,
+}
+
+fn is_core_stack_part(part_index: usize) -> bool {
+    matches!(
+        part_index,
+        PELVIS | CHEST | UPPER_CHEST | HEAD | L_UPPER_LEG | R_UPPER_LEG
+    )
+}
+
+fn local_dir_lh_to_world_lh(dir_lh: Vec3, yaw_radians: f32, unit_to_m: f32) -> Vec3 {
+    let dir_rh = Vec3::new(dir_lh.x, dir_lh.y, -dir_lh.z);
+    let world_rh = Quat::from_rotation_y(-yaw_radians) * (dir_rh * unit_to_m);
+    Vec3::new(world_rh.x, world_rh.y, -world_rh.z)
+}
+
+fn world_lh_to_local_lh(world_lh: Mat4, origin_rel_rh: Vec3, yaw_radians: f32, unit_to_m: f32) -> Mat4 {
+    let m2u = 1.0 / unit_to_m.max(1e-6);
+    let world_rh = inv_z(world_lh);
+    let world_pos_rh = world_rh.w_axis.truncate();
+    let world_rot_rh = Quat::from_mat4(&world_rh).normalize();
+    let inv_yaw = Quat::from_rotation_y(yaw_radians);
+    let local_pos_rh = inv_yaw * ((world_pos_rh - origin_rel_rh) * m2u);
+    let local_rot_rh = (inv_yaw * world_rot_rh).normalize();
+    inv_z(Mat4::from_rotation_translation(local_rot_rh, local_pos_rh))
 }
 
 impl MmdRagdoll {
@@ -192,50 +236,72 @@ impl MmdRagdoll {
         if !p.initial_velocity.is_finite() {
             p.initial_velocity = Vec3::ZERO;
         }
-        let world = BulletWorld::new(0.0, p.gravity_y, 0.0)?;
-        // 布娃娃使用运动学地面盒与动态尸体刚体碰撞，必须保持运动学过滤与 MMD 代理开关全部关闭
-        world.set_collision_flags(false, false, false);
+        let shared_world_arc = if p.world_interaction_enabled {
+            SharedRagdollWorld::global()
+        } else {
+            None
+        };
+        let is_shared = shared_world_arc.is_some();
+        let yaw_radians = if p.yaw_radians.is_finite() { p.yaw_radians } else { 0.0 };
+        let origin_rel = if p.world_origin_rel.is_finite() { p.world_origin_rel } else { Vec3::ZERO };
+        let u2m = p.unit_to_m;
 
-        // 5. 地面（运动学薄盒，可整体平移）
+        let isolated_world = if !is_shared {
+            let w = BulletWorld::new(0.0, p.gravity_y, 0.0)?;
+            // 布娃娃使用运动学地面盒与动态尸体刚体碰撞，必须保持运动学过滤与 MMD 代理开关全部关闭
+            w.set_collision_flags(false, false, false);
+            Some(w)
+        } else {
+            None
+        };
+
+        // 5. 地面（仅独立模式创建无限平面；共享模式使用真实 3D 方块碰撞盒）
         let ground_half_y = 0.25;
-        let ground_shape = BulletShape::r#box(160.0, ground_half_y, 160.0);
-        let ground = ground_shape.as_ref().and_then(|shape| {
-            let info = RigidBodyInfo {
-                mass: 0.0,
-                linear_damping: 0.0,
-                angular_damping: 0.0,
-                friction: 0.75,
-                restitution: 0.0,
-                additional_damping: false,
-                is_kinematic: true,
-                disable_deactivation: true,
-                no_contact_response: false,
-                initial_transform: Mat4::from_translation(Vec3::new(
-                    0.0,
-                    p.ground_local_y - ground_half_y,
-                    0.0,
-                )),
-            };
-            BulletRigidBody::new(&info, shape)
-        });
-        if let Some(ref g) = ground {
-            world.add_rigid_body(g, GROUP_GROUND, MASK_GROUND);
-        }
+        let (ground_shape, ground) = if let Some(ref w) = isolated_world {
+            let gs = BulletShape::r#box(160.0, ground_half_y, 160.0);
+            let g = gs.as_ref().and_then(|shape| {
+                let info = RigidBodyInfo {
+                    mass: 0.0,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                    friction: 0.75,
+                    restitution: 0.0,
+                    additional_damping: false,
+                    is_kinematic: true,
+                    disable_deactivation: true,
+                    no_contact_response: false,
+                    initial_transform: Mat4::from_translation(Vec3::new(
+                        0.0,
+                        p.ground_local_y - ground_half_y,
+                        0.0,
+                    )),
+                };
+                BulletRigidBody::new(&info, shape)
+            });
+            if let Some(ref rb) = g {
+                w.add_rigid_body(rb, GROUP_GROUND, MASK_GROUND);
+            }
+            (gs, g)
+        } else {
+            (None, None)
+        };
 
-        // 6. 刚体（模型单位；body 原点 = 胶囊中心，旋转 = 胶囊方向）
+        // 6. 刚体（独立模式=模型单位；共享模式=世界相对米制）
+        let shape_scale = if is_shared { u2m } else { 1.0 };
+        let world_yaw_rot = Quat::from_rotation_y(-yaw_radians);
         let mut bodies: Vec<RagdollBody> = Vec::with_capacity(BODY_COUNT);
         let mut body_index_by_part: [Option<usize>; BODY_COUNT] = [None; BODY_COUNT];
         for body_spec in spec.iter().flatten() {
             let shape = if let Some(box_h) = body_spec.box_half_extents {
                 BulletShape::r#box(
-                    box_h.x * p.thickness,
-                    box_h.y * p.thickness,
-                    box_h.z * p.thickness,
+                    (box_h.x * p.thickness * shape_scale).max(0.01),
+                    (box_h.y * p.thickness * shape_scale).max(0.01),
+                    (box_h.z * p.thickness * shape_scale).max(0.01),
                 )
             } else {
                 BulletShape::capsule(
-                    body_spec.capsule_radius * p.thickness,
-                    (body_spec.capsule_half_height * 2.0).max(0.01),
+                    (body_spec.capsule_radius * p.thickness * shape_scale).max(0.01),
+                    (body_spec.capsule_half_height * 2.0 * shape_scale).max(0.01),
                 )
             };
 
@@ -243,17 +309,25 @@ impl MmdRagdoll {
             let bone_pos_rh = body_spec.bone_bind.w_axis.truncate();
             let col_pos_rh = body_spec.anim_delta_rot * body_spec.col_pos;
             let col_rot_rh = (body_spec.anim_delta_rot * body_spec.col_rot).normalize();
-            let body0_rh = Mat4::from_rotation_translation(col_rot_rh, bone_pos_rh + col_pos_rh);
-            let body0 = inv_z(body0_rh);
+            let body0_local_rh = Mat4::from_rotation_translation(col_rot_rh, bone_pos_rh + col_pos_rh);
+            let body0_local_lh = inv_z(body0_local_rh);
 
-            // 骨骼回写偏移：bone_left_new = body_pose_left * offset
+            // 骨骼回写偏移（始终在模型局部空间）：bone_left_new = body_pose_local_left * offset
             let bone_left = inv_z(body_spec.bone_bind);
-            let body0_inv = if body0.is_finite() && body0.determinant().abs() > 1e-8 {
-                body0.inverse()
+            let body0_inv = if body0_local_lh.is_finite() && body0_local_lh.determinant().abs() > 1e-8 {
+                body0_local_lh.inverse()
             } else {
                 Mat4::IDENTITY
             };
             let bone_offset = body0_inv * bone_left;
+
+            let initial_bullet_transform = if is_shared {
+                let pos_world_rh = origin_rel + world_yaw_rot * ((bone_pos_rh + col_pos_rh) * u2m);
+                let rot_world_rh = (world_yaw_rot * col_rot_rh).normalize();
+                inv_z(Mat4::from_rotation_translation(rot_world_rh, pos_world_rh))
+            } else {
+                body0_local_lh
+            };
 
             let mass = body_spec.mass_kg * (p.total_mass_kg / 50.0);
             let info = RigidBodyInfo {
@@ -264,9 +338,9 @@ impl MmdRagdoll {
                 restitution: p.restitution,
                 additional_damping: false,
                 is_kinematic: false,
-                disable_deactivation: true,
+                disable_deactivation: !is_shared,
                 no_contact_response: false,
-                initial_transform: body0,
+                initial_transform: initial_bullet_transform,
             };
 
             let bullet_body = shape.as_ref().and_then(|s| BulletRigidBody::new(&info, s));
@@ -276,7 +350,7 @@ impl MmdRagdoll {
                 part_index: body_spec.part_index,
                 bone_index: body_spec.bone_index,
                 bone_offset,
-                initial_transform: body0,
+                initial_transform: initial_bullet_transform,
                 mass_kg: mass,
                 is_leg: body_spec.is_leg,
                 bullet_body,
@@ -284,96 +358,184 @@ impl MmdRagdoll {
             });
         }
 
-        // 统一加入世界（所有权已入 Vec，panic 安全）
-        for b in &bodies {
-            if let Some(ref body) = b.bullet_body {
-                let (group, mask) = if b.is_leg {
-                    (GROUP_LEG, MASK_LEG)
-                } else {
-                    (GROUP_BODY, MASK_BODY)
-                };
-                world.add_rigid_body(body, group, mask);
-            }
-        }
-
-        // 7. 关节（6DOF；帧 = 各刚体当前位姿逆 × 关节世界位姿）
+        // 7. 统一加入世界 + 创建 6DOF 关节（共享模式在锁内原子完成）
         let mut joints: Vec<RagdollJoint> = Vec::with_capacity(BODY_COUNT);
-        for (ci, child_spec) in spec.iter().enumerate() {
-            let Some(child) = child_spec else { continue };
-            let (Some(parent_part), Some(js)) = (child.parent, child.joint_spec.as_ref()) else {
-                continue;
-            };
-            let (Some(child_body_idx), Some(parent_body_idx)) = (
-                body_index_by_part[ci],
-                body_index_by_part[parent_part],
-            ) else {
-                continue;
-            };
-            let (Some(child_body), Some(parent_body)) = (
-                bodies[child_body_idx].bullet_body.as_ref(),
-                bodies[parent_body_idx].bullet_body.as_ref(),
-            ) else {
-                continue;
-            };
+        if let Some(ref sw_arc) = shared_world_arc {
+            if let Ok(mut sw) = sw_arc.lock() {
+                let slot = sw.alloc_corpse_slot() as i32;
+                let tier = sw.tier;
+                for b in &bodies {
+                    if let Some(ref body) = b.bullet_body {
+                        let leg_bit = if b.is_leg { BW_TAG_RAGDOLL_LEG } else { 0 };
+                        body.set_user_index(BW_TAG_RAGDOLL_SHARED | leg_bit | slot);
+                        let (group, mask) = match tier {
+                            SharedRagdollTier::Low => {
+                                if is_core_stack_part(b.part_index) {
+                                    (GROUP_RAGDOLL_CORE, GROUP_WORLD | GROUP_ENTITY | GROUP_RAGDOLL_CORE)
+                                } else {
+                                    (GROUP_RAGDOLL_MINOR, GROUP_WORLD | GROUP_ENTITY)
+                                }
+                            }
+                            SharedRagdollTier::Medium | SharedRagdollTier::High => (
+                                if is_core_stack_part(b.part_index) {
+                                    GROUP_RAGDOLL_CORE
+                                } else {
+                                    GROUP_RAGDOLL_MINOR
+                                },
+                                GROUP_WORLD | GROUP_ENTITY | GROUP_RAGDOLL_CORE | GROUP_RAGDOLL_MINOR,
+                            ),
+                        };
+                        sw.world.add_rigid_body(body, group, mask);
+                    }
+                }
+                for (ci, child_spec) in spec.iter().enumerate() {
+                    let Some(child) = child_spec else { continue };
+                    let (Some(parent_part), Some(js)) = (child.parent, child.joint_spec.as_ref()) else {
+                        continue;
+                    };
+                    let (Some(child_body_idx), Some(parent_body_idx)) = (
+                        body_index_by_part[ci],
+                        body_index_by_part[parent_part],
+                    ) else {
+                        continue;
+                    };
+                    let (Some(child_body), Some(parent_body)) = (
+                        bodies[child_body_idx].bullet_body.as_ref(),
+                        bodies[parent_body_idx].bullet_body.as_ref(),
+                    ) else {
+                        continue;
+                    };
+                    let parent_spec = spec[parent_part].as_ref();
+                    let parent_delta_rot = parent_spec.map(|ps| ps.anim_delta_rot).unwrap_or(Quat::IDENTITY);
+                    let anchor_local_rh = child.bone_bind.w_axis.truncate();
+                    let anchor_world_rh = origin_rel + world_yaw_rot * (anchor_local_rh * u2m);
+                    let frame_world_a = inv_z(Mat4::from_rotation_translation(
+                        (world_yaw_rot * parent_delta_rot * js.frame_rot).normalize(),
+                        anchor_world_rh,
+                    ));
+                    let frame_world_b = inv_z(Mat4::from_rotation_translation(
+                        (world_yaw_rot * child.anim_delta_rot * js.frame_rot).normalize(),
+                        anchor_world_rh,
+                    ));
+                    let parent_t = parent_body.get_transform();
+                    let child_t = child_body.get_transform();
+                    if !parent_t.is_finite()
+                        || parent_t.determinant().abs() <= 1e-8
+                        || !child_t.is_finite()
+                        || child_t.determinant().abs() <= 1e-8
+                    {
+                        continue;
+                    }
+                    let frame_a = parent_t.inverse() * frame_world_a;
+                    let frame_b = child_t.inverse() * frame_world_b;
 
-            // 关节约束帧：分别挂在父/子骨当前死亡旋转下的解剖学参考帧，避免已弯曲肢体使限位偏移；
-            // inv_z 对角镜像 S*R*S 会翻转 X/Y 旋转方向，所以限位角同步映射为 (-hi_x.. -lo_x, -hi_y.. -lo_y, lo_z..hi_z)
-            let parent_spec = spec[parent_part].as_ref();
-            let parent_delta_rot = parent_spec.map(|p| p.anim_delta_rot).unwrap_or(glam::Quat::IDENTITY);
-            let anchor_rh = child.bone_bind.w_axis.truncate();
-            let frame_world_a = inv_z(Mat4::from_rotation_translation(
-                (parent_delta_rot * js.frame_rot).normalize(),
-                anchor_rh,
-            ));
-            let frame_world_b = inv_z(Mat4::from_rotation_translation(
-                (child.anim_delta_rot * js.frame_rot).normalize(),
-                anchor_rh,
-            ));
-            let parent_t = parent_body.get_transform();
-            let child_t = child_body.get_transform();
-            if !parent_t.is_finite()
-                || parent_t.determinant().abs() <= 1e-8
-                || !child_t.is_finite()
-                || child_t.determinant().abs() <= 1e-8
-            {
-                continue;
+                    let constraint =
+                        BulletConstraint::new_6dof_spring(parent_body, child_body, frame_a, frame_b, true);
+                    if let Some(ref c) = constraint {
+                        c.use_frame_offset(true);
+                        let erp = (0.25 * p.joint_strength).clamp(0.1, 0.6);
+                        let cfm = (0.02 / p.joint_strength.max(0.1)).clamp(0.002, 0.05);
+                        for axis in 0..6 {
+                            c.set_param(BT_CONSTRAINT_STOP_ERP, erp, axis);
+                            c.set_param(BT_CONSTRAINT_STOP_CFM, cfm, axis);
+                        }
+                        c.set_linear_lower_limit(-0.0005, -0.0005, -0.0005);
+                        c.set_linear_upper_limit(0.0005, 0.0005, 0.0005);
+                        let (bullet_lo, bullet_hi) = map_rh_limits_to_inv_z(js.ang_lower, js.ang_upper);
+                        c.set_angular_lower_limit(bullet_lo.x, bullet_lo.y, bullet_lo.z);
+                        c.set_angular_upper_limit(bullet_hi.x, bullet_hi.y, bullet_hi.z);
+                        for i in 0..6 {
+                            c.enable_spring(i, false);
+                        }
+                        sw.world.add_constraint(c, true);
+                    }
+                    joints.push(RagdollJoint {
+                        parent_part,
+                        child_part: ci,
+                        constraint,
+                    });
+                }
             }
-            let frame_a = parent_t.inverse() * frame_world_a;
-            let frame_b = child_t.inverse() * frame_world_b;
+        } else if let Some(ref w) = isolated_world {
+            for b in &bodies {
+                if let Some(ref body) = b.bullet_body {
+                    let (group, mask) = if b.is_leg {
+                        (GROUP_LEG, MASK_LEG)
+                    } else {
+                        (GROUP_BODY, MASK_BODY)
+                    };
+                    w.add_rigid_body(body, group, mask);
+                }
+            }
+            for (ci, child_spec) in spec.iter().enumerate() {
+                let Some(child) = child_spec else { continue };
+                let (Some(parent_part), Some(js)) = (child.parent, child.joint_spec.as_ref()) else {
+                    continue;
+                };
+                let (Some(child_body_idx), Some(parent_body_idx)) = (
+                    body_index_by_part[ci],
+                    body_index_by_part[parent_part],
+                ) else {
+                    continue;
+                };
+                let (Some(child_body), Some(parent_body)) = (
+                    bodies[child_body_idx].bullet_body.as_ref(),
+                    bodies[parent_body_idx].bullet_body.as_ref(),
+                ) else {
+                    continue;
+                };
 
-            let constraint =
-                BulletConstraint::new_6dof_spring(parent_body, child_body, frame_a, frame_b, true);
+                let parent_spec = spec[parent_part].as_ref();
+                let parent_delta_rot = parent_spec.map(|ps| ps.anim_delta_rot).unwrap_or(Quat::IDENTITY);
+                let anchor_rh = child.bone_bind.w_axis.truncate();
+                let frame_world_a = inv_z(Mat4::from_rotation_translation(
+                    (parent_delta_rot * js.frame_rot).normalize(),
+                    anchor_rh,
+                ));
+                let frame_world_b = inv_z(Mat4::from_rotation_translation(
+                    (child.anim_delta_rot * js.frame_rot).normalize(),
+                    anchor_rh,
+                ));
+                let parent_t = parent_body.get_transform();
+                let child_t = child_body.get_transform();
+                if !parent_t.is_finite()
+                    || parent_t.determinant().abs() <= 1e-8
+                    || !child_t.is_finite()
+                    || child_t.determinant().abs() <= 1e-8
+                {
+                    continue;
+                }
+                let frame_a = parent_t.inverse() * frame_world_a;
+                let frame_b = child_t.inverse() * frame_world_b;
 
-            if let Some(ref c) = constraint {
-                c.use_frame_offset(true);
-                // 柔软度：ERP/CFM 从 jointStrength 推导（lab 1.35 → ERP≈0.34）
-                let erp = (0.25 * p.joint_strength).clamp(0.1, 0.6);
-                let cfm = (0.02 / p.joint_strength.max(0.1)).clamp(0.002, 0.05);
-                for axis in 0..6 {
-                    c.set_param(BT_CONSTRAINT_STOP_ERP, erp, axis);
-                    c.set_param(BT_CONSTRAINT_STOP_CFM, cfm, axis);
+                let constraint =
+                    BulletConstraint::new_6dof_spring(parent_body, child_body, frame_a, frame_b, true);
+
+                if let Some(ref c) = constraint {
+                    c.use_frame_offset(true);
+                    let erp = (0.25 * p.joint_strength).clamp(0.1, 0.6);
+                    let cfm = (0.02 / p.joint_strength.max(0.1)).clamp(0.002, 0.05);
+                    for axis in 0..6 {
+                        c.set_param(BT_CONSTRAINT_STOP_ERP, erp, axis);
+                        c.set_param(BT_CONSTRAINT_STOP_CFM, cfm, axis);
+                    }
+                    c.set_linear_lower_limit(-0.001, -0.001, -0.001);
+                    c.set_linear_upper_limit(0.001, 0.001, 0.001);
+                    let (bullet_lo, bullet_hi) = map_rh_limits_to_inv_z(js.ang_lower, js.ang_upper);
+                    c.set_angular_lower_limit(bullet_lo.x, bullet_lo.y, bullet_lo.z);
+                    c.set_angular_upper_limit(bullet_hi.x, bullet_hi.y, bullet_hi.z);
+                    for i in 0..6 {
+                        c.enable_spring(i, false);
+                    }
+                    w.add_constraint(c, true);
                 }
 
-                // 线性全锁（锚点刚性），角度限位经 inv_z 正负对称映射，并夹紧 Y 轴在 ±82° 内防 Bullet XYZ 万向锁
-                c.set_linear_lower_limit(-0.001, -0.001, -0.001);
-                c.set_linear_upper_limit(0.001, 0.001, 0.001);
-                let (bullet_lo, bullet_hi) = map_rh_limits_to_inv_z(js.ang_lower, js.ang_upper);
-                c.set_angular_lower_limit(bullet_lo.x, bullet_lo.y, bullet_lo.z);
-                c.set_angular_upper_limit(bullet_hi.x, bullet_hi.y, bullet_hi.z);
-
-                // 不启用弹簧（柔软来自限位 ERP/CFM + 阻尼，弹簧会把姿势拽回绑定态）
-                for i in 0..6 {
-                    c.enable_spring(i, false);
-                }
-
-                world.add_constraint(c, true);
+                joints.push(RagdollJoint {
+                    parent_part,
+                    child_part: ci,
+                    constraint,
+                });
             }
-
-            joints.push(RagdollJoint {
-                parent_part,
-                child_part: ci,
-                constraint,
-            });
         }
 
         // 8. 接管骨骼集合 = 实际成功创建 Bullet 刚体的驱动骨
@@ -415,31 +577,44 @@ impl MmdRagdoll {
                     front_lh,
                     side_lh,
                 );
-                let v = base_vel + rand_lin;
+                let local_v = base_vel + rand_lin;
+                let v = if is_shared {
+                    local_dir_lh_to_world_lh(local_v, yaw_radians, u2m)
+                } else {
+                    local_v
+                };
                 body.set_linear_velocity(v.x, v.y, v.z);
                 if rand_ang.length_squared() > 0.0 {
-                    body.set_angular_velocity(rand_ang.x, rand_ang.y, rand_ang.z);
+                    let ang = if is_shared {
+                        local_dir_lh_to_world_lh(rand_ang, yaw_radians, 1.0)
+                    } else {
+                        rand_ang
+                    };
+                    body.set_angular_velocity(ang.x, ang.y, ang.z);
                 }
             }
         }
 
         log::info!(
-            "[Ragdoll] 构建: {} 刚体 / {} 关节 / 身高 {:.1}u ({:.2}m) / 重力 {:.0}",
+            "[Ragdoll] 构建({}): {} 刚体 / {} 关节 / 身高 {:.1}u ({:.2}m)",
+            if is_shared { "共享世界" } else { "独立世界" },
             bodies.len(),
             joints.len(),
             bbox_height,
             height_m,
-            p.gravity_y
         );
 
         Some(Self {
-            world,
+            world: isolated_world,
+            shared_world: shared_world_arc,
             bodies,
             body_index_by_part,
             joints,
             ground,
             ground_shape,
             ground_y: p.ground_local_y,
+            origin_rel,
+            yaw_radians,
             params: p,
             ragdoll_bone_indices,
             fps: 60.0,
@@ -449,25 +624,29 @@ impl MmdRagdoll {
 
     /// 步进 + 回写骨骼（每帧调用，在 update_node_animation(false) 之前）
     pub fn step(&mut self, bones: &mut BoneManager, delta_time: f32) {
-        let dt = if delta_time.is_finite() {
-            delta_time.clamp(0.001, 0.1)
-        } else {
-            0.016
-        };
-        let fixed_dt = 1.0 / self.fps.max(1.0);
-        self.world.step(dt, self.max_substeps.max(1), fixed_dt);
-
-        // 速度钳制（防爆炸，同 MMDPhysics 惯例）
-        // 上限是"世界 20 m/s"，换算到模型单位要除以实际单位换算
-        // （= 0.09 × 用户模型缩放，JNI 层从 params[14] 传进来）。
         let unit_to_m = if self.params.unit_to_m.is_finite() && self.params.unit_to_m > 1e-6 {
             self.params.unit_to_m
         } else {
             UNIT_TO_M
         };
-        let max_lin = 20.0 / unit_to_m;
+
+        if let Some(ref w) = self.world {
+            let dt = if delta_time.is_finite() {
+                delta_time.clamp(0.001, 0.1)
+            } else {
+                0.016
+            };
+            let fixed_dt = 1.0 / self.fps.max(1.0);
+            w.step(dt, self.max_substeps.max(1), fixed_dt);
+        }
+
+        let is_shared = self.shared_world.is_some();
+        let max_lin = if is_shared { 22.0 } else { 20.0 / unit_to_m };
         let max_ang = 25.0;
         let (max_lin_sq, max_ang_sq) = (max_lin * max_lin, max_ang * max_ang);
+        let settle_lin_sq = if is_shared { 0.002 } else { 0.08 };
+        let damp_lin_sq = if is_shared { 0.04 } else { 1.2 };
+
         for b in &self.bodies {
             if let Some(ref body) = b.bullet_body {
                 let v = body.get_linear_velocity();
@@ -493,10 +672,10 @@ impl MmdRagdoll {
                 let v_sq = cur_v.length_squared();
                 let cur_w_sq = w.length_squared();
                 if cur_v.is_finite() && cur_w_sq.is_finite() {
-                    if v_sq < 0.08 && cur_w_sq < 0.08 {
+                    if v_sq < settle_lin_sq && cur_w_sq < 0.06 {
                         body.set_linear_velocity(0.0, 0.0, 0.0);
                         body.set_angular_velocity(0.0, 0.0, 0.0);
-                    } else if v_sq < 1.2 && cur_w_sq < 1.0 {
+                    } else if v_sq < damp_lin_sq && cur_w_sq < 1.0 {
                         body.set_linear_velocity(cur_v.x * 0.85, cur_v.y * 0.85, cur_v.z * 0.85);
                         body.set_angular_velocity(w.x * 0.85, w.y * 0.85, w.z * 0.85);
                     }
@@ -504,19 +683,25 @@ impl MmdRagdoll {
             }
         }
 
-        // 逃逸兜底（lab rescueEscaped：y<floor 或 NaN → 重置到初始位姿）
-        // 深度同样是"世界米"，换算到模型单位要用实际单位换算（1.5m / unit_to_m）。
-        let rescue_y = self.ground_y - 1.5 / unit_to_m;
+        // 逃逸兜底
+        let rescue_y = if let Some(ref sw_arc) = self.shared_world {
+            sw_arc
+                .lock()
+                .map(|sw| sw.min_world_y - 4.0)
+                .unwrap_or(-68.0)
+        } else {
+            self.ground_y - 1.5 / unit_to_m
+        };
         for b in &self.bodies {
             let Some(ref body) = b.bullet_body else { continue };
             let t = body.get_transform();
             let pos = t.w_axis.truncate();
-            if !t.is_finite()
-                || !pos.is_finite()
-                || pos.y < rescue_y
-                || pos.x.abs() > 700.0
-                || pos.z.abs() > 700.0
-            {
+            let out_of_bounds = if is_shared {
+                pos.y < rescue_y || pos.x.abs() > 2048.0 || pos.z.abs() > 2048.0
+            } else {
+                pos.y < rescue_y || pos.x.abs() > 700.0 || pos.z.abs() > 700.0
+            };
+            if !t.is_finite() || !pos.is_finite() || out_of_bounds {
                 body.set_transform(b.initial_transform);
                 body.set_linear_velocity(0.0, 0.0, 0.0);
                 body.set_angular_velocity(0.0, 0.0, 0.0);
@@ -530,7 +715,12 @@ impl MmdRagdoll {
                 if !t.is_finite() {
                     continue;
                 }
-                let bone_left = t * b.bone_offset;
+                let local_lh = if is_shared {
+                    world_lh_to_local_lh(t, self.origin_rel, self.yaw_radians, unit_to_m)
+                } else {
+                    t
+                };
+                let bone_left = local_lh * b.bone_offset;
                 let bone_right = inv_z(bone_left);
                 if bone_right.is_finite() {
                     bones.set_global_transform_physics(b.bone_index, bone_right);
@@ -541,19 +731,193 @@ impl MmdRagdoll {
         bones.update_non_physics_children(&self.ragdoll_bone_indices);
     }
 
-    /// 更新地面高度（模型局部单位）
+    /// 更新地面高度（模型局部单位，仅独立世界模式使用）
     pub fn set_ground_y(&mut self, y: f32) {
-        if (y - self.ground_y).abs() < 1e-4 {
+        if self.shared_world.is_some() || (y - self.ground_y).abs() < 1e-4 {
             return;
         }
         self.ground_y = y;
-        if let Some(ref g) = self.ground {
+        if let (Some(ref w), Some(ref g)) = (&self.world, &self.ground) {
             let mut t = g.get_transform();
             t.w_axis.y = y - 0.25;
             g.set_transform(t);
-            // 关键：强制刷新 Bullet broadphase/contact cache，并唤醒尸体刚体，
-            // 防止地面下移后尸体偶发仍被旧接触对钉在原高度。
-            self.world.refresh_rigid_body(g);
+            w.refresh_rigid_body(g);
+        }
+    }
+
+    /// 冻结或唤醒共享世界里的刚体休眠状态
+    pub fn set_shared_frozen(&self, frozen: bool) {
+        if self.shared_world.is_none() {
+            return;
+        }
+        for b in &self.bodies {
+            if let Some(ref body) = b.bullet_body {
+                if frozen {
+                    body.set_linear_velocity(0.0, 0.0, 0.0);
+                    body.set_angular_velocity(0.0, 0.0, 0.0);
+                    body.force_activation_state(ISLAND_SLEEPING);
+                } else {
+                    body.force_activation_state(ACTIVE_TAG);
+                }
+            }
+        }
+    }
+
+    /// 检测共享世界里冻结尸体是否被外部碰撞/水流/爆炸意外唤醒
+    pub fn is_shared_woken(&self) -> bool {
+        if self.shared_world.is_none() {
+            return false;
+        }
+        for b in &self.bodies {
+            if let Some(ref body) = b.bullet_body {
+                let v = body.get_linear_velocity();
+                let w = body.get_angular_velocity();
+                if v.is_finite() && w.is_finite()
+                    && (v.length_squared() > 0.03 || w.length_squared() > 0.05)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 导出当前布娃娃各刚体的相对世界坐标（[part_index, wx, wy, wz, ...]，右手米制）
+    pub fn probe_world_bodies(&self, out_flat: &mut [f32]) -> usize {
+        let u2m = if self.params.unit_to_m.is_finite() && self.params.unit_to_m > 1e-6 {
+            self.params.unit_to_m
+        } else {
+            UNIT_TO_M
+        };
+        let is_shared = self.shared_world.is_some();
+        let yaw_rot = Quat::from_rotation_y(-self.yaw_radians);
+        let mut count = 0usize;
+        for b in &self.bodies {
+            if (count + 1) * 4 > out_flat.len() {
+                break;
+            }
+            let Some(ref body) = b.bullet_body else {
+                continue;
+            };
+            let pos_lh = body.get_position();
+            if !pos_lh.is_finite() {
+                continue;
+            }
+            let pos_rh = if is_shared {
+                Vec3::new(pos_lh.x, pos_lh.y, -pos_lh.z)
+            } else {
+                let local_rh = Vec3::new(pos_lh.x, pos_lh.y, -pos_lh.z);
+                self.origin_rel + yaw_rot * (local_rh * u2m)
+            };
+            let base = count * 4;
+            out_flat[base] = b.part_index as f32;
+            out_flat[base + 1] = pos_rh.x;
+            out_flat[base + 2] = pos_rh.y;
+            out_flat[base + 3] = pos_rh.z;
+            count += 1;
+        }
+        count
+    }
+
+    /// 批量施加水体浮力/推力/阻尼速度增量（每条 4 float: [part_index, dvx, dvy, dvz] 右手世界 m/s）
+    pub fn apply_world_body_impulses(&mut self, impulses_flat: &[f32]) {
+        if self.shared_world.is_none() {
+            return;
+        }
+        for chunk in impulses_flat.chunks_exact(4) {
+            let part_idx = chunk[0].round() as usize;
+            let (dvx, dvy, dvz) = (chunk[1], chunk[2], -chunk[3]);
+            if !dvx.is_finite() || !dvy.is_finite() || !dvz.is_finite() {
+                continue;
+            }
+            let Some(Some(body_idx)) = self.body_index_by_part.get(part_idx).copied() else {
+                continue;
+            };
+            let Some(ref body) = self.bodies[body_idx].bullet_body else {
+                continue;
+            };
+            if dvx * dvx + dvy * dvy + dvz * dvz > 1e-6 {
+                body.force_activation_state(ACTIVE_TAG);
+            }
+            let v = body.get_linear_velocity();
+            if v.is_finite() {
+                let nv = Vec3::new(v.x + dvx, v.y + dvy, v.z + dvz);
+                let max_v = 18.0;
+                let clamped = if nv.length_squared() > max_v * max_v {
+                    nv.normalize() * max_v
+                } else {
+                    nv
+                };
+                body.set_linear_velocity(clamped.x, clamped.y, clamped.z);
+            }
+        }
+    }
+
+    /// 施加世界空间爆炸冲击（相对锚点右手坐标 cx/cy/cz, 半径 radius, 档位 tier）
+    pub fn apply_world_explosion(&mut self, cx: f32, cy: f32, cz: f32, radius: f32, tier: i32) {
+        if self.shared_world.is_none()
+            || !cx.is_finite()
+            || !cy.is_finite()
+            || !cz.is_finite()
+            || !radius.is_finite()
+            || radius <= 0.0
+        {
+            return;
+        }
+        let center_lh = Vec3::new(cx, cy, -cz);
+        let tier_scale = match tier {
+            0 => 0.0f32,
+            2 => 1.0f32,
+            _ => 0.5f32,
+        };
+        let max_range = radius * (2.0 + tier_scale) + 3.0;
+        let base_speed = (8.5 + radius * 2.4).min(24.0);
+        let up_boost = (3.8 + radius * 0.95).min(11.0);
+
+        for b in &self.bodies {
+            let Some(ref body) = b.bullet_body else {
+                continue;
+            };
+            let pos = body.get_position();
+            if !pos.is_finite() {
+                continue;
+            }
+            let diff = pos - center_lh;
+            let dist = diff.length();
+            if dist >= max_range {
+                continue;
+            }
+            let falloff = (1.0 - dist / max_range).clamp(0.0, 1.0);
+            let dir = if dist > 0.05 {
+                diff / dist
+            } else {
+                Vec3::Y
+            };
+            // 各部位略微不同的微扰让爆炸抛飞呈翻滚散开状
+            let part_factor = 0.85 + ((b.part_index % 5) as f32) * 0.08;
+            let impulse_v = Vec3::new(
+                dir.x * base_speed * falloff * part_factor,
+                (dir.y.max(0.15) * base_speed * 0.7 + up_boost) * falloff * part_factor,
+                dir.z * base_speed * falloff * part_factor,
+            );
+            body.force_activation_state(ACTIVE_TAG);
+            let cur_v = body.get_linear_velocity();
+            let next_v = if cur_v.is_finite() { cur_v + impulse_v } else { impulse_v };
+            let capped = if next_v.length_squared() > 24.0 * 24.0 {
+                next_v.normalize() * 24.0
+            } else {
+                next_v
+            };
+            body.set_linear_velocity(capped.x, capped.y, capped.z);
+
+            let spin = Vec3::new(
+                ((b.part_index as f32 * 1.7).sin()) * 8.0 * falloff,
+                ((b.part_index as f32 * 2.3).cos()) * 6.0 * falloff,
+                ((b.part_index as f32 * 3.1).sin()) * 8.0 * falloff,
+            );
+            let cur_w = body.get_angular_velocity();
+            let next_w = if cur_w.is_finite() { cur_w + spin } else { spin };
+            body.set_angular_velocity(next_w.x, next_w.y, next_w.z);
         }
     }
 
@@ -562,14 +926,31 @@ impl MmdRagdoll {
         if !delta.is_finite() {
             return;
         }
+        let u2m = if self.params.unit_to_m.is_finite() && self.params.unit_to_m > 1e-6 {
+            self.params.unit_to_m
+        } else {
+            UNIT_TO_M
+        };
+        let world_delta = if self.shared_world.is_some() {
+            local_dir_lh_to_world_lh(delta, self.yaw_radians, u2m)
+        } else {
+            delta
+        };
         for b in &self.bodies {
             if upper_body_only && b.part_index > spec::UPPER_BODY_MAX_PART {
                 continue;
             }
             if let Some(ref body) = b.bullet_body {
+                if self.shared_world.is_some() {
+                    body.force_activation_state(ACTIVE_TAG);
+                }
                 let v = body.get_linear_velocity();
                 if v.is_finite() {
-                    body.set_linear_velocity(v.x + delta.x, v.y + delta.y, v.z + delta.z);
+                    body.set_linear_velocity(
+                        v.x + world_delta.x,
+                        v.y + world_delta.y,
+                        v.z + world_delta.z,
+                    );
                 }
             }
         }
@@ -591,7 +972,18 @@ impl MmdRagdoll {
         if !pos_lh.is_finite() {
             return None;
         }
-        Some(Vec3::new(pos_lh.x, pos_lh.y, -pos_lh.z))
+        if self.shared_world.is_some() {
+            let u2m = if self.params.unit_to_m.is_finite() && self.params.unit_to_m > 1e-6 {
+                self.params.unit_to_m
+            } else {
+                UNIT_TO_M
+            };
+            let world_rh = Vec3::new(pos_lh.x, pos_lh.y, -pos_lh.z);
+            let local_rh = Quat::from_rotation_y(self.yaw_radians) * ((world_rh - self.origin_rel) / u2m);
+            Some(local_rh)
+        } else {
+            Some(Vec3::new(pos_lh.x, pos_lh.y, -pos_lh.z))
+        }
     }
 
     /// 接管骨骼索引集合（BoneSet 持久跳过用）
@@ -601,6 +993,7 @@ impl MmdRagdoll {
 
     /// 检查所有刚体是否均已静止落定，供管理器提前休眠冻结以节省多尸体场景 CPU
     pub fn is_settled(&self) -> bool {
+        let lin_sq_thresh = if self.shared_world.is_some() { 0.002 } else { 0.04 };
         for b in &self.bodies {
             let Some(ref body) = b.bullet_body else {
                 continue;
@@ -610,7 +1003,7 @@ impl MmdRagdoll {
             if !v.is_finite() || !w.is_finite() {
                 continue;
             }
-            if v.length_squared() >= 0.04 || w.length_squared() >= 0.04 {
+            if v.length_squared() >= lin_sq_thresh || w.length_squared() >= 0.04 {
                 return false;
             }
         }
@@ -647,18 +1040,33 @@ impl MmdRagdoll {
 impl Drop for MmdRagdoll {
     fn drop(&mut self) {
         // Bullet3 要求：先从世界移除，再释放对象（与 MMDPhysics::drop 同约定）
-        for j in &self.joints {
-            if let Some(ref c) = j.constraint {
-                self.world.remove_constraint(c);
+        if let Some(ref sw_arc) = self.shared_world {
+            if let Ok(sw) = sw_arc.lock() {
+                for j in &self.joints {
+                    if let Some(ref c) = j.constraint {
+                        sw.world.remove_constraint(c);
+                    }
+                }
+                for b in &self.bodies {
+                    if let Some(ref body) = b.bullet_body {
+                        sw.world.remove_rigid_body(body);
+                    }
+                }
             }
-        }
-        for b in &self.bodies {
-            if let Some(ref body) = b.bullet_body {
-                self.world.remove_rigid_body(body);
+        } else if let Some(ref w) = self.world {
+            for j in &self.joints {
+                if let Some(ref c) = j.constraint {
+                    w.remove_constraint(c);
+                }
             }
-        }
-        if let Some(ref g) = self.ground {
-            self.world.remove_rigid_body(g);
+            for b in &self.bodies {
+                if let Some(ref body) = b.bullet_body {
+                    w.remove_rigid_body(body);
+                }
+            }
+            if let Some(ref g) = self.ground {
+                w.remove_rigid_body(g);
+            }
         }
     }
 }

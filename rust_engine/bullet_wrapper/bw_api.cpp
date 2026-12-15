@@ -132,6 +132,24 @@ struct MMDCollisionFilter : public btOverlapFilterCallback {
             return false;
         }
 
+        const bool r0 = (idx0 & BW_TAG_RAGDOLL_SHARED) != 0;
+        const bool r1 = (idx1 & BW_TAG_RAGDOLL_SHARED) != 0;
+        if (r0 || r1) {
+            const bool groupMatch = (proxy0->m_collisionFilterGroup & proxy1->m_collisionFilterMask) != 0
+                && (proxy1->m_collisionFilterGroup & proxy0->m_collisionFilterMask) != 0;
+            if (!groupMatch) return false;
+            if (r0 && r1) {
+                const int slot0 = idx0 & 0xFFFF;
+                const int slot1 = idx1 & 0xFFFF;
+                if (slot0 == slot1) {
+                    // 同一具尸体内部：仅允许双腿之间碰撞，避免其余段间接触力顶开 6DOF 关节
+                    return ((idx0 & BW_TAG_RAGDOLL_LEG) != 0) && ((idx1 & BW_TAG_RAGDOLL_LEG) != 0);
+                }
+                return true;
+            }
+            return true;
+        }
+
         bool collides = (proxy0->m_collisionFilterGroup & proxy1->m_collisionFilterMask) != 0;
         collides = collides && (proxy1->m_collisionFilterGroup & proxy0->m_collisionFilterMask) != 0;
         if (!collides) return false;

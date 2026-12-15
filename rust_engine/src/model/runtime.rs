@@ -2460,6 +2460,38 @@ impl MmdModel {
     /// 冻结/解冻布娃娃（冻结 = 姿势保持 + 跳过步进，性能保持期用）
     pub fn set_ragdoll_frozen(&mut self, frozen: bool) {
         self.ragdoll_frozen = frozen;
+        if let Some(ref ragdoll) = self.ragdoll {
+            ragdoll.set_shared_frozen(frozen);
+        }
+    }
+
+    pub fn is_ragdoll_shared_woken(&self) -> bool {
+        self.ragdoll.as_ref().is_some_and(|r| r.is_shared_woken())
+    }
+
+    pub fn ragdoll_probe_world_bodies(&self, out_flat: &mut [f32]) -> usize {
+        self.ragdoll
+            .as_ref()
+            .map_or(0, |r| r.probe_world_bodies(out_flat))
+    }
+
+    pub fn ragdoll_apply_world_body_impulses(&mut self, impulses_flat: &[f32]) {
+        if let Some(ref mut ragdoll) = self.ragdoll {
+            ragdoll.apply_world_body_impulses(impulses_flat);
+        }
+    }
+
+    pub fn ragdoll_apply_world_explosion(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        cz: f32,
+        radius: f32,
+        tier: i32,
+    ) {
+        if let Some(ref mut ragdoll) = self.ragdoll {
+            ragdoll.apply_world_explosion(cx, cy, cz, radius, tier);
+        }
     }
 
     pub fn ragdoll_debug_info(&self) -> String {
