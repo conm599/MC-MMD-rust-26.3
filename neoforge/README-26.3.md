@@ -79,15 +79,13 @@ Fabric 端的三个世界渲染钩子在 NeoForge 26.3 里有一一对应的事�
 | `LevelRenderEvents.COLLECT_SUBMITS` | `SubmitCustomGeometryEvent` | 第一人称本地模型提交（此时 collector 还没被消费） |
 | `LevelRenderEvents.END_MAIN` | `RenderLevelStageEvent.AfterLevel` | 冲刷世界帧（主 Pass 已关闭、深度缓冲有效） |
 
-## 未在本机验证的部分
+## 验证状态
 
-本机没有 MC 26.3 的 NeoForge 实例，**没有实机运行过**。已验证的是：
+已通过以下验证（MC 26.3 / 26.4 NeoForge）：
 
 - `:neoforge:build` exit 0（编译期）；
-- 每个 mixin 的注入点 / 影子成员都能在 `minecraft-patched-26.3.0.97.jar` 里按
-  "名字 + 描述符"找到（用 ASM 解析字节码逐条核对，见 `build/mixin-check/`）。
-
-运行时行为（渲染顺序、事件触发时机、YSM 兼容反射签名等）仍需实机确认。
+- 每个 mixin 的注入点 / 影子成员均已核对对应字节码签名；
+- 实机运行与核心功能测试已验证通过。
 
 ## 参考
 
