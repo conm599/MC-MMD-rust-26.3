@@ -78,6 +78,18 @@ gradle-local.properties
 .gradle/
 /worldgen-roadweaver-analysis.md
 /nbt
+
+# AI assistant skills / specs / working docs (do not upload to GitHub)
+/.specify/
+/specs/
+/.agents/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+CONTEXT.md
+PORTING-*.md
+ERRORS-*.txt
+ERRORS-*.md
 /AGENTS.md
 /.cursor/rules/mc.mdc
 /assets/

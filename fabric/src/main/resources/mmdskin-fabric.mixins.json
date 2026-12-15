@@ -25,7 +25,8 @@
     "KeyboardInputMixin",
     "ScreenEffectRendererMixin",
     "EntityMixin",
-    "GuiEntityRendererMixin"
+    "GuiEntityRendererMixin",
+    "ClientPacketListenerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

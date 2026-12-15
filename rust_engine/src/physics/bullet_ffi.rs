@@ -217,7 +217,15 @@ pub const BT_CONSTRAINT_STOP_CFM: i32 = 3;
 
 // 激活状态常量
 #[allow(dead_code)]
+pub const ACTIVE_TAG: i32 = 1;
+#[allow(dead_code)]
+pub const ISLAND_SLEEPING: i32 = 2;
+#[allow(dead_code)]
 pub const DISABLE_DEACTIVATION: i32 = 4;
+
+// 共享布娃娃碰撞过滤标签（与 bw_api.h 保持一致）
+pub const BW_TAG_RAGDOLL_LEG: i32 = 0x0001_0000;
+pub const BW_TAG_RAGDOLL_SHARED: i32 = 0x0100_0000;
 
 // ===== 安全封装类型 =====
 

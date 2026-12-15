@@ -71,4 +71,14 @@ public interface IRagdollConfig {
     default boolean isRagdollAutoFreezeAndLodEnabled() {
         return false;
     }
+
+    /** 布娃娃世界物理交互开关（默认关闭）。 */
+    default boolean isRagdollWorldInteractionEnabled() {
+        return false;
+    }
+
+    /** 布娃娃世界物理交互档位：LOW / MEDIUM / HIGH（默认 MEDIUM）。 */
+    default String getRagdollWorldInteractionTier() {
+        return "MEDIUM";
+    }
 }

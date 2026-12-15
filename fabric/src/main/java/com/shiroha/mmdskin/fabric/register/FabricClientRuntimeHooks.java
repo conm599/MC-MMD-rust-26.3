@@ -105,7 +105,8 @@ final class FabricClientRuntimeHooks {
                     player != null && YsmCompat.isYsmActive(player),
                     context.poseStack(), context.submitNodeCollector());
         });
-        LevelRenderEvents.END_MAIN.register(context -> {
+        // 26.2 上在半透明地形（水体）前冲刷世界帧，避免水体深度遮挡水下模型与布娃娃尸体
+        LevelRenderEvents.BEFORE_TRANSLUCENT_TERRAIN.register(context -> {
             if (IrisCompatibility.isShadowPass()) {
                 MmdClientRenderRuntime.current().frameQueue().clear();
                 return;

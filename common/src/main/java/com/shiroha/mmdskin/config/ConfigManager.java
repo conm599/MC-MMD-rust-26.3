@@ -302,6 +302,24 @@ public final class ConfigManager {
         return provider != null ? provider.isRagdollAutoFreezeAndLodEnabled() : false;
     }
 
+    public static boolean isRagdollWorldInteractionEnabled() {
+        return provider != null && provider.isRagdollWorldInteractionEnabled();
+    }
+
+    public static String getRagdollWorldInteractionTier() {
+        return ConfigData.normalizeRagdollWorldInteractionTier(
+                provider != null ? provider.getRagdollWorldInteractionTier() : "MEDIUM");
+    }
+
+    /** 返回 0=LOW, 1=MEDIUM, 2=HIGH（与原生共享世界档位枚举一致）。 */
+    public static int getRagdollWorldInteractionTierIndex() {
+        return switch (getRagdollWorldInteractionTier()) {
+            case "LOW" -> 0;
+            case "HIGH" -> 2;
+            default -> 1;
+        };
+    }
+
     public interface IConfigProvider extends IRenderConfig, IToonConfig, IPhysicsConfig, IVRConfig, IRagdollConfig {
         String getMobModelReplacement(String entityTypeId);
     }
