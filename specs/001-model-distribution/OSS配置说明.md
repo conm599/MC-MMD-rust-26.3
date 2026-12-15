@@ -130,16 +130,16 @@ OSS 直链的 ETag 与服务器本地副本 MD5 不一致，该模型退回服�
 
 | 脚本 | 作用 |
 |---|---|
-| `tools/oss_server.py` | 起一个模拟 OSS 的 HTTP 服务：按 OSS 单次上传的约定，用文件 **MD5 当 ETag**，并把百分号编码的路径解码（模型名是中文，必须解码）。默认服务 `D:\PCl\mmd-server-test\3d-skin\EntityPlayer\纳西妲` 的 8099 端口。 |
+| `tools/oss_server.py` | 起一个模拟 OSS 的 HTTP 服务：按 OSS 单次上传的约定，用文件 **MD5 当 ETag**，并把百分号编码的路径解码（模型名是中文，必须解码）。默认服务本地测试目录（8099 端口）。 |
 | `tools/check_oss.py` | 对若干文件发 `HEAD`，比对返回的 ETag 与本地 MD5 是否一致（应当全部 `一致=True`）。 |
 
 跑法（**注意：脚本路径含中文，命令行传参会乱码，所以要用工作目录启动**）：
 
 ```powershell
-$tools = 'D:\尝试文件夹\MC MMD\tools'
+$tools = '<tools-dir>'
 Start-Process python -ArgumentList 'oss_server.py' -WorkingDirectory $tools `
-    -RedirectStandardOutput 'D:\PCl\mmd-server-test\oss-http.log' `
-    -RedirectStandardError  'D:\PCl\mmd-server-test\oss-http-err.log' -WindowStyle Hidden
+    -RedirectStandardOutput '<log-dir>\oss-http.log' `
+    -RedirectStandardError  '<log-dir>\oss-http-err.log' -WindowStyle Hidden
 python "$tools\check_oss.py"
 ```
 

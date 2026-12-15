@@ -1,7 +1,7 @@
 # MC 26.3 移植 · 最终状态（2026-10-24）
 
-> 工作副本：`D:\尝试文件夹\MC MMD\mc263`（从上游 `origin/1.21.5` clone，分支 `port/26.3`）
-> **上游 1.20.1 的原始分支完整保留在 `D:\尝试文件夹\MC MMD\handover\handover\work\src\MC-MMD-rust-1.1.0`（未改动）**
+> 工作分支：`port/26.3`（从上游 `origin/1.21.5` 移植）
+> **上游 1.20.1 参考分支：`MC-MMD-rust-1.1.0`**
 
 ---
 
@@ -234,7 +234,7 @@ neoForge { enable { version = "26.3.0.97"; disableRecompilation = true } }
 
 ---
 
-## 7. 工具脚本（本机 `D:\尝试文件夹\MC MMD\tools\`）
+## 7. 辅助工具脚本
 
 | 脚本 | 作用 |
 |---|---|

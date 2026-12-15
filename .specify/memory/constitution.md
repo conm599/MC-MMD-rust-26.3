@@ -51,10 +51,10 @@
 ## 工具链与运行环境约束
 
 - **不新建 JDK**：使用 Minecraft 自带运行时
-  `C:\Users\naxid\AppData\Roaming\.minecraft\runtime\java-runtime-epsilon`（JDK 25）。
+  `%APPDATA%\.minecraft\runtime\java-runtime-epsilon`（JDK 25）或系统 `JAVA_HOME`。
 - **不在用户机器上乱装东西**：新增工具前先说明体积与用途并取得同意；
   已在用户级 PATH 注册的工具：`uv`、`specify`（spec-kit CLI）、`cgh`、`lynx`、`codesurf`。
-- **网络**：走代理 `http://127.0.0.1:10808`；Gradle 代理参数必须用带引号的 `-D` 传，
+- **网络**：如需代理请通过 `-Dhttp.proxyHost` / `-Dhttps.proxyHost` 传参（PowerShell 下必须用引号包裹 `-D`），
   且 `maven.fabricmc.net` 需 `-Dhttp.nonProxyHosts=maven.fabricmc.net`。
 - **PowerShell 5.1 按 GBK 读无 BOM 的 `.ps1`**：脚本必须纯 ASCII，
   含中文路径时改用 `$PSScriptRoot` 推导。
