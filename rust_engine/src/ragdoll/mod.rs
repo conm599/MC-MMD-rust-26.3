@@ -292,17 +292,15 @@ impl MmdRagdoll {
         let mut bodies: Vec<RagdollBody> = Vec::with_capacity(BODY_COUNT);
         let mut body_index_by_part: [Option<usize>; BODY_COUNT] = [None; BODY_COUNT];
         for body_spec in spec.iter().flatten() {
-            let shape = if let Some(box_h) = body_spec.box_half_extents {
-                BulletShape::r#box(
-                    (box_h.x * p.thickness * shape_scale).max(0.01),
-                    (box_h.y * p.thickness * shape_scale).max(0.01),
-                    (box_h.z * p.thickness * shape_scale).max(0.01),
-                )
+            let (shape, ccd_radius) = if let Some(box_h) = body_spec.box_half_extents {
+                let hx = (box_h.x * p.thickness * shape_scale).max(0.01);
+                let hy = (box_h.y * p.thickness * shape_scale).max(0.01);
+                let hz = (box_h.z * p.thickness * shape_scale).max(0.01);
+                (BulletShape::r#box(hx, hy, hz), hx.min(hy).min(hz) * 0.8)
             } else {
-                BulletShape::capsule(
-                    (body_spec.capsule_radius * p.thickness * shape_scale).max(0.01),
-                    (body_spec.capsule_half_height * 2.0 * shape_scale).max(0.01),
-                )
+                let r = (body_spec.capsule_radius * p.thickness * shape_scale).max(0.01);
+                let hh = (body_spec.capsule_half_height * 2.0 * shape_scale).max(0.01);
+                (BulletShape::capsule(r, hh), r * 0.8)
             };
 
             // 刚体初始位姿：把基于 T-pose 的偏移按当前死亡骨骼旋转增量对齐后再 inv_z 到左手空间
@@ -344,6 +342,12 @@ impl MmdRagdoll {
             };
 
             let bullet_body = shape.as_ref().and_then(|s| BulletRigidBody::new(&info, s));
+            if is_shared {
+                if let Some(ref body) = bullet_body {
+                    let swept_r = ccd_radius.clamp(0.02, 0.12);
+                    body.set_ccd((swept_r * 0.5).max(0.015), swept_r);
+                }
+            }
 
             body_index_by_part[body_spec.part_index] = Some(bodies.len());
             bodies.push(RagdollBody {

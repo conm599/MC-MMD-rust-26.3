@@ -533,6 +533,13 @@ void bw_rigid_body_apply_central_force(BW_RigidBody* rb, float x, float y, float
     body->applyCentralForce(btVector3(x, y, z));
 }
 
+void bw_rigid_body_set_ccd(BW_RigidBody* rb, float motion_threshold, float swept_sphere_radius) {
+    if (!rb) return;
+    btRigidBody* body = (btRigidBody*)rb;
+    body->setCcdMotionThreshold(motion_threshold);
+    body->setCcdSweptSphereRadius(swept_sphere_radius);
+}
+
 /* ===== 6DOF 弹簧约束 ===== */
 
 BW_Constraint* bw_6dof_spring_create(

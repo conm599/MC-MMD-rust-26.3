@@ -158,6 +158,11 @@ mod ffi {
             y: c_float,
             z: c_float,
         );
+        pub fn bw_rigid_body_set_ccd(
+            rb: *mut BW_RigidBody,
+            motion_threshold: c_float,
+            swept_sphere_radius: c_float,
+        );
 
         // 6DOF 弹簧约束
         pub fn bw_6dof_spring_create(
@@ -472,6 +477,10 @@ impl BulletRigidBody {
 
     pub fn force_activation_state(&self, state: i32) {
         unsafe { ffi::bw_rigid_body_force_activation_state(self.ptr, state) }
+    }
+
+    pub fn set_ccd(&self, motion_threshold: f32, swept_sphere_radius: f32) {
+        unsafe { ffi::bw_rigid_body_set_ccd(self.ptr, motion_threshold, swept_sphere_radius) }
     }
 
     /// 获取原始指针（用于创建约束）
