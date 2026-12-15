@@ -1,4 +1,4 @@
-# MC-MMD-rust
+# MCMMD！GO
 
 > **MC 26.2 专用版（Fabric 单平台）**
 >
