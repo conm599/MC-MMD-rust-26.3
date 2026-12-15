@@ -180,6 +180,16 @@ public final class RagdollManager {
     private boolean hasWorldAnchor;
     private boolean lastWorldInteractionEnabled;
     private long lastSharedStepFrameId = Long.MIN_VALUE;
+    private final RagdollWorldInteraction.WorldScratch worldInteractionScratch = new RagdollWorldInteraction.WorldScratch();
+    private final ArrayList<double[]> sharedCorpseCenterPool = new ArrayList<>();
+    private final ArrayList<double[]> activeCorpseCentersView = new ArrayList<>();
+    private int[] prevTerrainCellCoords = new int[0];
+    private int prevTerrainCellCount;
+    private int prevTerrainTier = -1;
+    private long lastTerrainSyncMs;
+    private boolean terrainSyncDirty = true;
+    private boolean hadSharedEntitiesLastTick;
+    private static final long TERRAIN_PERIODIC_RECHECK_MS = 400L;
 
     private static final class Corpse {
         final long id;
@@ -769,16 +779,18 @@ public final class RagdollManager {
             safeConfigureSharedWorld(true, tierIndex, minRelY);
             if (level != null) {
                 RagdollWorldInteraction.TierSpec spec = RagdollWorldInteraction.specForTier(tierIndex);
-                ArrayList<double[]> allCenters = new ArrayList<>(corpses.size() + 1);
+                activeCorpseCentersView.clear();
                 for (Corpse existing : corpses.values()) {
                     if (existing.ragdollReady && !existing.permanentFrozen) {
-                        allCenters.add(new double[]{existing.centerX, existing.centerY, existing.centerZ});
+                        appendReusableCenter(existing.centerX, existing.centerY, existing.centerZ);
                     }
                 }
-                allCenters.add(new double[]{corpse.x, corpse.y, corpse.z});
+                appendReusableCenter(corpse.x, corpse.y, corpse.z);
                 float[] terrain = RagdollWorldInteraction.collectTerrainBoxes(
-                        level, allCenters, worldAnchorX, worldAnchorY, worldAnchorZ, spec);
+                        level, activeCorpseCentersView, worldAnchorX, worldAnchorY, worldAnchorZ,
+                        spec, worldInteractionScratch);
                 safeSyncSharedTerrain(terrain);
+                recordTerrainCells(tierIndex, System.currentTimeMillis());
             }
             params[16] = 1.0f;
             params[17] = (float) (corpse.x - worldAnchorX);
@@ -1362,6 +1374,10 @@ public final class RagdollManager {
         safeClearSharedWorld();
         hasWorldAnchor = false;
         lastSharedStepFrameId = Long.MIN_VALUE;
+        terrainSyncDirty = true;
+        prevTerrainCellCount = 0;
+        prevTerrainTier = -1;
+        hadSharedEntitiesLastTick = false;
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || RenderSystem.isOnRenderThread()) {
             // 已在渲染线程（帧间隙 / tick 阶段），可立即安全销毁 GPU 资源
@@ -1388,6 +1404,7 @@ public final class RagdollManager {
             Corpse corpse = sorted.get(i);
             corpses.remove(corpse.id);
             releaseCorpse(corpse);
+            terrainSyncDirty = true;
             LOGGER.info("[Ragdoll] 数量上限逐出: id={}", corpse.id);
         }
     }
@@ -1563,8 +1580,62 @@ public final class RagdollManager {
             corpse.ragdollReadyMs = now;
             corpse.lastSettleCheckMs = now;
             corpse.hasPrevWorldPartPos = false;
+            terrainSyncDirty = true;
             safeApplySharedWorldExplosion(handle, relX, relY, relZ, radius, tierIndex);
         }
+    }
+
+    private void appendReusableCenter(double x, double y, double z) {
+        int idx = activeCorpseCentersView.size();
+        double[] slot;
+        if (idx < sharedCorpseCenterPool.size()) {
+            slot = sharedCorpseCenterPool.get(idx);
+        } else {
+            slot = new double[3];
+            sharedCorpseCenterPool.add(slot);
+        }
+        slot[0] = x;
+        slot[1] = y;
+        slot[2] = z;
+        activeCorpseCentersView.add(slot);
+    }
+
+    private boolean isTerrainRescanNeeded(int tierIndex, long now) {
+        if (terrainSyncDirty || prevTerrainTier != tierIndex || now - lastTerrainSyncMs >= TERRAIN_PERIODIC_RECHECK_MS) {
+            return true;
+        }
+        int count = activeCorpseCentersView.size();
+        if (count != prevTerrainCellCount) {
+            return true;
+        }
+        for (int i = 0; i < count; i++) {
+            double[] c = activeCorpseCentersView.get(i);
+            int base = i * 3;
+            if ((int) Math.floor(c[0]) != prevTerrainCellCoords[base]
+                    || (int) Math.floor(c[1]) != prevTerrainCellCoords[base + 1]
+                    || (int) Math.floor(c[2]) != prevTerrainCellCoords[base + 2]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void recordTerrainCells(int tierIndex, long now) {
+        int count = activeCorpseCentersView.size();
+        if (prevTerrainCellCoords.length < count * 3) {
+            prevTerrainCellCoords = new int[count * 3];
+        }
+        for (int i = 0; i < count; i++) {
+            double[] c = activeCorpseCentersView.get(i);
+            int base = i * 3;
+            prevTerrainCellCoords[base] = (int) Math.floor(c[0]);
+            prevTerrainCellCoords[base + 1] = (int) Math.floor(c[1]);
+            prevTerrainCellCoords[base + 2] = (int) Math.floor(c[2]);
+        }
+        prevTerrainCellCount = count;
+        prevTerrainTier = tierIndex;
+        lastTerrainSyncMs = now;
+        terrainSyncDirty = false;
     }
 
     private void syncWorldInteractionTick(Minecraft minecraft, long now, boolean worldInteractionEnabled) {
@@ -1576,25 +1647,45 @@ public final class RagdollManager {
         float minRelY = (float) (minecraft.level.getMinY() - worldAnchorY);
         safeConfigureSharedWorld(true, tierIndex, minRelY);
 
-        ArrayList<double[]> corpseCenters = new ArrayList<>(corpses.size());
+        activeCorpseCentersView.clear();
         for (Corpse corpse : corpses.values()) {
             if (corpse.ragdollReady && !corpse.permanentFrozen) {
-                corpseCenters.add(new double[]{corpse.centerX, corpse.centerY, corpse.centerZ});
+                appendReusableCenter(corpse.centerX, corpse.centerY, corpse.centerZ);
             }
         }
-        if (corpseCenters.isEmpty()) {
-            safeSyncSharedEntities(new float[0]);
+        if (activeCorpseCentersView.isEmpty()) {
+            if (hadSharedEntitiesLastTick) {
+                safeSyncSharedEntities(RagdollWorldInteraction.emptyFloats());
+                hadSharedEntitiesLastTick = false;
+            }
             return;
         }
 
-        float[] terrain = RagdollWorldInteraction.collectTerrainBoxes(
-                minecraft.level, corpseCenters, worldAnchorX, worldAnchorY, worldAnchorZ, spec);
-        safeSyncSharedTerrain(terrain);
+        if (isTerrainRescanNeeded(tierIndex, now)) {
+            float[] terrain = RagdollWorldInteraction.collectTerrainBoxes(
+                    minecraft.level, activeCorpseCentersView, worldAnchorX, worldAnchorY, worldAnchorZ,
+                    spec, worldInteractionScratch);
+            safeSyncSharedTerrain(terrain);
+            recordTerrainCells(tierIndex, now);
+        }
 
         float[] entities = RagdollWorldInteraction.collectEntityCapsules(
-                minecraft.level, corpseCenters, corpseIdByEntity.keySet(),
+                minecraft.level, activeCorpseCentersView, corpseIdByEntity.keySet(),
                 worldAnchorX, worldAnchorY, worldAnchorZ, spec);
-        safeSyncSharedEntities(entities);
+        if (entities.length > 0) {
+            safeSyncSharedEntities(entities);
+            hadSharedEntitiesLastTick = true;
+        } else if (hadSharedEntitiesLastTick) {
+            safeSyncSharedEntities(RagdollWorldInteraction.emptyFloats());
+            hadSharedEntitiesLastTick = false;
+        }
+
+        if (!RagdollWorldInteraction.hasAnyLiquidNearCorpses(minecraft.level, activeCorpseCentersView)) {
+            for (Corpse corpse : corpses.values()) {
+                corpse.hasPrevWorldPartPos = false;
+            }
+            return;
+        }
 
         RagdollWorldInteraction.FluidSampler sampler = RagdollWorldInteraction.levelFluidSampler(minecraft.level);
         for (Corpse corpse : corpses.values()) {
@@ -1618,7 +1709,8 @@ public final class RagdollManager {
                     worldAnchorY,
                     worldAnchorZ,
                     spec,
-                    sampler);
+                    sampler,
+                    worldInteractionScratch);
             corpse.hasPrevWorldPartPos = true;
             if (impulses.length >= 4) {
                 if (corpse.physicsFrozen && corpse.autoFrozen) {

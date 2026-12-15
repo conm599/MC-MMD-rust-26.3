@@ -94,6 +94,7 @@ mod ffi {
             erp: c_float,
         );
         pub fn bw_world_refresh_rigid_body(world: *mut BW_World, rb: *mut BW_RigidBody);
+        pub fn bw_world_activate_dynamic_bodies(world: *mut BW_World);
 
         // 碰撞形状
         pub fn bw_shape_sphere(radius: c_float) -> *mut BW_Shape;
@@ -305,6 +306,11 @@ impl BulletWorld {
     /// 运动学刚体移动后刷新 broadphase AABB / 接触对并唤醒动态刚体
     pub fn refresh_rigid_body(&self, rb: &BulletRigidBody) {
         unsafe { ffi::bw_world_refresh_rigid_body(self.ptr, rb.ptr) }
+    }
+
+    /// 唤醒世界中的动态刚体（静态方块移除时使用，不触发全图 broadphase 重建）
+    pub fn activate_dynamic_bodies(&self) {
+        unsafe { ffi::bw_world_activate_dynamic_bodies(self.ptr) }
     }
 }
 

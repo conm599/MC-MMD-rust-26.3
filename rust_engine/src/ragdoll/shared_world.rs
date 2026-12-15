@@ -46,16 +46,16 @@ impl SharedRagdollTier {
     pub fn fixed_fps(self) -> f32 {
         match self {
             Self::Low => 60.0,
-            Self::Medium => 90.0,
-            Self::High => 120.0,
+            Self::Medium => 60.0,
+            Self::High => 90.0,
         }
     }
 
     pub fn max_substeps(self) -> i32 {
         match self {
-            Self::Low => 3,
-            Self::Medium => 4,
-            Self::High => 6,
+            Self::Low => 2,
+            Self::Medium => 3,
+            Self::High => 5,
         }
     }
 }
@@ -87,6 +87,10 @@ pub struct SharedRagdollWorldInner {
     last_bedrock_y: f32,
     entity_bodies: Vec<KinematicEntityCapsule>,
     solver_applied_tier: Option<SharedRagdollTier>,
+    last_terrain_payload: Vec<f32>,
+    scratch_desired_keys: HashSet<[i32; 6]>,
+    scratch_desired_coords: Vec<([i32; 6], [f32; 6])>,
+    scratch_removed_keys: Vec<[i32; 6]>,
 }
 
 impl SharedRagdollWorldInner {
@@ -105,6 +109,10 @@ impl SharedRagdollWorldInner {
             last_bedrock_y: f32::NAN,
             entity_bodies: Vec::new(),
             solver_applied_tier: Some(SharedRagdollTier::Medium),
+            last_terrain_payload: Vec::new(),
+            scratch_desired_keys: HashSet::new(),
+            scratch_desired_coords: Vec::new(),
+            scratch_removed_keys: Vec::new(),
         })
     }
 
@@ -144,6 +152,10 @@ impl SharedRagdollWorldInner {
         for eb in self.entity_bodies.drain(..) {
             self.world.remove_rigid_body(&eb.body);
         }
+        self.last_terrain_payload.clear();
+        self.scratch_desired_keys.clear();
+        self.scratch_desired_coords.clear();
+        self.scratch_removed_keys.clear();
     }
 
     #[inline]
@@ -163,21 +175,21 @@ impl SharedRagdollWorldInner {
         ])
     }
 
-    /// 同步活动布娃娃周围的方块碰撞盒（增量 diff 保留已有接触流形，防止跨格重建丢失摩擦/支撑）。
+    /// 同步活动布娃娃周围的方块碰撞盒（相同负载 O(n) 快速跳过 + 增量 diff + 仅移除时唤醒休眠刚体）。
     pub fn sync_terrain(&mut self, aabb_flat: &[f32]) {
         let valid_len = aabb_flat.len() - (aabb_flat.len() % 6);
         let slice = &aabb_flat[..valid_len];
         let bedrock_y = self.min_world_y - 1.0;
         let mask = GROUP_RAGDOLL_CORE | GROUP_RAGDOLL_MINOR;
-        let mut terrain_changed = false;
+        let mut bedrock_updated = false;
 
-        // 1. 兜底基岩地板仅在高度变化时重建
+        // 1. 兜底基岩地板仅在高度变化时重建（缩小 AABB 面积以减轻 broadphase/CCD 负担）
         if self.bedrock_body.is_none() || (self.last_bedrock_y - bedrock_y).abs() >= 1e-3 {
             if let Some(old_bedrock) = self.bedrock_body.take() {
                 self.world.remove_rigid_body(&old_bedrock.body);
             }
             self.last_bedrock_y = bedrock_y;
-            if let Some(shape) = BulletShape::r#box(1024.0, 2.0, 1024.0) {
+            if let Some(shape) = BulletShape::r#box(256.0, 2.0, 256.0) {
                 let info = RigidBodyInfo {
                     mass: 0.0,
                     linear_damping: 0.0,
@@ -193,43 +205,54 @@ impl SharedRagdollWorldInner {
                 if let Some(body) = BulletRigidBody::new(&info, &shape) {
                     self.world.add_rigid_body(&body, GROUP_WORLD, mask);
                     self.bedrock_body = Some(StaticTerrainBox { body, shape });
-                    terrain_changed = true;
+                    bedrock_updated = true;
                 }
             }
         }
 
-        // 2. 计算新方盒集合并做增量移除/插入（未变化方块不动，避免清空 Bullet 接触缓存）
-        let mut desired: HashSet<[i32; 6]> = HashSet::with_capacity(slice.len() / 6);
-        let mut desired_coords: Vec<([i32; 6], [f32; 6])> = Vec::with_capacity(slice.len() / 6);
+        if !bedrock_updated && slice == self.last_terrain_payload.as_slice() {
+            return;
+        }
+        self.last_terrain_payload.clear();
+        self.last_terrain_payload.extend_from_slice(slice);
+
+        // 2. 复用缓存收集新方盒集合并做增量移除/插入（未变化方块不动，避免清空 Bullet 接触缓存）
+        self.scratch_desired_keys.clear();
+        self.scratch_desired_coords.clear();
+        self.scratch_removed_keys.clear();
+        let box_count = slice.len() / 6;
+        if self.scratch_desired_coords.capacity() < box_count {
+            self.scratch_desired_coords
+                .reserve(box_count - self.scratch_desired_coords.len());
+        }
         for chunk in slice.chunks_exact(6) {
             let Some(key) = Self::quantize_aabb(chunk) else {
                 continue;
             };
-            if desired.insert(key) {
-                desired_coords.push((
+            if self.scratch_desired_keys.insert(key) {
+                self.scratch_desired_coords.push((
                     key,
                     [chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5]],
                 ));
             }
         }
 
-        let mut removed_keys: Vec<[i32; 6]> = Vec::new();
         for key in self.terrain_bodies.keys() {
-            if !desired.contains(key) {
-                removed_keys.push(*key);
+            if !self.scratch_desired_keys.contains(key) {
+                self.scratch_removed_keys.push(*key);
             }
         }
-        if !removed_keys.is_empty() {
-            terrain_changed = true;
-            for key in removed_keys {
+        let removed_any = !self.scratch_removed_keys.is_empty();
+        if removed_any {
+            for key in self.scratch_removed_keys.drain(..) {
                 if let Some(tb) = self.terrain_bodies.remove(&key) {
                     self.world.remove_rigid_body(&tb.body);
                 }
             }
         }
 
-        let mut refresh_handle: Option<[i32; 6]> = None;
-        for (key, c) in desired_coords {
+        for idx in 0..self.scratch_desired_coords.len() {
+            let (key, c) = self.scratch_desired_coords[idx];
             if self.terrain_bodies.contains_key(&key) {
                 continue;
             }
@@ -258,19 +281,12 @@ impl SharedRagdollWorldInner {
             if let Some(body) = BulletRigidBody::new(&info, &shape) {
                 self.world.add_rigid_body(&body, GROUP_WORLD, mask);
                 self.terrain_bodies.insert(key, StaticTerrainBox { body, shape });
-                refresh_handle = Some(key);
-                terrain_changed = true;
             }
         }
 
-        if terrain_changed {
-            if let Some(ref key) = refresh_handle {
-                if let Some(tb) = self.terrain_bodies.get(key) {
-                    self.world.refresh_rigid_body(&tb.body);
-                }
-            } else if let Some(ref bedrock) = self.bedrock_body {
-                self.world.refresh_rigid_body(&bedrock.body);
-            }
+        // 仅在有地面支撑方块被挖掉或基岩变化时唤醒动态刚体，不强制触发全图 broadphase 重建
+        if removed_any || bedrock_updated {
+            self.world.activate_dynamic_bodies();
         }
     }
 
@@ -579,5 +595,23 @@ mod tests {
         let y = body.get_position().y;
         assert!(y > -0.1, "开启 CCD + 增量地形同步后薄胶囊不应高速隧穿 1 格地面: y={y}");
         inner.world.remove_rigid_body(&body);
+    }
+
+    #[test]
+    fn identical_terrain_sync_fast_skips_without_changing_state() {
+        let mut inner = SharedRagdollWorldInner::new().expect("SharedRagdollWorldInner");
+        inner.set_config(true, SharedRagdollTier::Medium, -64.0);
+        let payload = [-2.0, -1.0, -2.0, 2.0, 0.0, 2.0];
+        inner.sync_terrain(&payload);
+        assert_eq!(inner.terrain_bodies.len(), 1);
+        assert_eq!(inner.last_terrain_payload, payload);
+
+        inner.scratch_desired_keys.clear();
+        inner.sync_terrain(&payload);
+        assert!(
+            inner.scratch_desired_keys.is_empty(),
+            "相同地形负载应走快速返回跳过 diff 计算"
+        );
+        assert_eq!(inner.terrain_bodies.len(), 1);
     }
 }
