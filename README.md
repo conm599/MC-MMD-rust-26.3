@@ -1,4 +1,4 @@
-# MC-MMD-rust
+# MCMMD！GO
 
 面向 Minecraft **26.3** 的 MMD（MikuMikuDance）模型、动画和物理模组。
 
