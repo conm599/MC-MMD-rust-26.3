@@ -229,7 +229,7 @@ neoForge { enable { version = "26.3.0.97"; disableRecompilation = true } }
    消除重复、避免"改了 common 忘了重编另一个平台"。26.3 上不用 Architectury，
    这条路是通的，只是要改 `settings.gradle` + 两边的 sourceSets。
 3. **上游 PR**：GitHub 要求跨仓库 PR 的 head 必须是 base 的 fork。
-   本仓库 `conm599/MC-MMD-rust-26.3` 是独立仓库（`isFork=false`），compare API 返回 404、
+   本仓库 `conm599/MCMMD_GO` 是独立仓库（`isFork=false`），compare API 返回 404、
    建 PR API 返回 `422 head invalid`。用户已决定**暂不开上游 PR**，先把本仓库做完整。
 
 ---
