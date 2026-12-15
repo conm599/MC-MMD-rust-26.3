@@ -15,6 +15,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.joml.Quaternionf;
 
 import java.util.Objects;
 
@@ -26,6 +27,7 @@ public final class FirstPersonSession implements AutoCloseable {
     private final VrRuntimePort vrRuntime;
     private final ModelRepository models;
     private final float[] eyeBonePosition = new float[3];
+    private final float[] headCameraPose = new float[8];
 
     private long modelHandle;
     private ModelLease modelLease;
@@ -33,6 +35,7 @@ public final class FirstPersonSession implements AutoCloseable {
     private boolean vrActive;
     private boolean vrEyePassActive;
     private boolean eyeBoneValid;
+    private boolean headRotationValid;
     private float modelScale = 1.0F;
     private Vec3 vrModelRootOffset = Vec3.ZERO;
     private boolean vrModelRootOffsetValid;
@@ -145,6 +148,8 @@ public final class FirstPersonSession implements AutoCloseable {
         }
         modelPort.getEyeBonePosition(modelHandle, eyeBonePosition);
         eyeBoneValid = isNonZeroFinite(eyeBonePosition);
+        modelPort.getHeadCameraPose(modelHandle, headCameraPose);
+        headRotationValid = isValidHeadCameraPose(headCameraPose);
         if (vrActive && eyeBoneValid) {
             updateVrRootOffset(player, partialTick);
         }
@@ -167,6 +172,31 @@ public final class FirstPersonSession implements AutoCloseable {
 
     public boolean eyeBoneValid() {
         return eyeBoneValid;
+    }
+
+    public boolean headRotationValid() {
+        return headRotationValid;
+    }
+
+    public Quaternionf headLocalRotation() {
+        if (!headRotationValid) {
+            return new Quaternionf();
+        }
+        return new Quaternionf(headCameraPose[3], headCameraPose[4], headCameraPose[5], headCameraPose[6]).normalize();
+    }
+
+    public Vec3 headCameraEyeOffset(boolean headFollowEnabled) {
+        if (eyeBoneValid) {
+            return scaledEyeBoneOffset();
+        }
+        if (headFollowEnabled && headRotationValid) {
+            float scale = 0.09F * modelScale;
+            return new Vec3(
+                    headCameraPose[0] * scale,
+                    headCameraPose[1] * scale,
+                    headCameraPose[2] * scale);
+        }
+        return Vec3.ZERO;
     }
 
     public long activeModelHandle() {
@@ -306,6 +336,16 @@ public final class FirstPersonSession implements AutoCloseable {
         eyeBonePosition[1] = 0.0F;
         eyeBonePosition[2] = 0.0F;
         eyeBoneValid = false;
+        java.util.Arrays.fill(headCameraPose, 0.0F);
+        headRotationValid = false;
+    }
+
+    private static boolean isValidHeadCameraPose(float[] pose) {
+        return pose.length >= 8
+                && pose[7] > 0.5F
+                && Float.isFinite(pose[0]) && Float.isFinite(pose[1]) && Float.isFinite(pose[2])
+                && Float.isFinite(pose[3]) && Float.isFinite(pose[4])
+                && Float.isFinite(pose[5]) && Float.isFinite(pose[6]);
     }
 
     private void clearVrRootOffset() {

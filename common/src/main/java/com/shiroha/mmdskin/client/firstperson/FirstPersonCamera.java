@@ -10,6 +10,9 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
+import org.joml.Quaternionfc;
+import org.joml.Vector3f;
 
 import java.util.Objects;
 import java.util.Optional;
@@ -30,18 +33,27 @@ public final class FirstPersonCamera {
             return Optional.of(new CameraPose(position, entity.getViewYRot(partialTick),
                     entity.getViewXRot(partialTick), false));
         }
-        if (!session.eyeBoneValid()) {
+        boolean headFollow = ConfigManager.isFirstPersonHeadFollowEnabled() && session.headRotationValid();
+        if (!headFollow && !session.eyeBoneValid()) {
             return Optional.empty();
         }
         float yaw = entity.getViewYRot(partialTick);
         float pitch = entity.getViewXRot(partialTick);
+        float forwardOffset = ConfigManager.getFirstPersonCameraForwardOffset();
+        float verticalOffset = ConfigManager.getFirstPersonCameraVerticalOffset();
+        if (headFollow) {
+            Quaternionf orientation = composeAliveHeadOrientation(yaw, pitch, session.headLocalRotation());
+            float bodyYaw = entity instanceof LivingEntity living
+                    ? Mth.rotLerp(partialTick, living.yBodyRotO, living.yBodyRot)
+                    : Mth.rotLerp(partialTick, entity.yRotO, entity.getYRot());
+            Vec3 eye = rotateEyeOffset(interpolatedOrigin(entity, partialTick), bodyYaw,
+                    session.headCameraEyeOffset(true));
+            Vec3 position = applyViewOffsets(eye, orientation, forwardOffset, verticalOffset);
+            float[] angles = extractYawPitchDegrees(orientation, yaw, pitch);
+            return Optional.of(new CameraPose(position, angles[0], angles[1], true, orientation));
+        }
         Vec3 eye = rotatedEyePosition(entity, partialTick);
-        Vec3 position = applyViewOffsets(
-                eye,
-                yaw,
-                pitch,
-                ConfigManager.getFirstPersonCameraForwardOffset(),
-                ConfigManager.getFirstPersonCameraVerticalOffset());
+        Vec3 position = applyViewOffsets(eye, yaw, pitch, forwardOffset, verticalOffset);
         return Optional.of(new CameraPose(position, yaw, pitch, true));
     }
 
@@ -138,13 +150,70 @@ public final class FirstPersonCamera {
                 Mth.lerp(partialTick, entity.zo, entity.getZ()));
     }
 
-    static Vec3 rotateEyeOffset(Vec3 origin, float bodyYawDegrees, Vec3 offset) {
+    public static Vec3 rotateEyeOffset(Vec3 origin, float bodyYawDegrees, Vec3 offset) {
         double radians = Math.toRadians(bodyYawDegrees);
         double sin = Math.sin(radians);
         double cos = Math.cos(radians);
         double x = offset.x * cos - offset.z * sin;
         double z = offset.x * sin + offset.z * cos;
         return origin.add(x, offset.y, z);
+    }
+
+    /**
+     * 存活第一人称头部跟随：在玩家鼠标视角的旋转基础上叠加模型头部骨骼的局部动画/动作旋转。
+     * 模型空间 +Z 前向、+X 向左、+Y 向上；相机空间 -Z 前向、+X 向右、+Y 向上，
+     * 经 rotateY(pi) 共轭映射后局部旋转为 (-qx, qy, -qz, qw)。
+     */
+    public static Quaternionf composeAliveHeadOrientation(float viewYawDegrees, float viewPitchDegrees,
+                                                          Quaternionfc headLocalRotation) {
+        Quaternionf base = new Quaternionf().rotationYXZ(
+                (float) Math.PI - (float) Math.toRadians(viewYawDegrees),
+                -(float) Math.toRadians(viewPitchDegrees),
+                0.0F);
+        Quaternionf headInCam = new Quaternionf(
+                -headLocalRotation.x(),
+                headLocalRotation.y(),
+                -headLocalRotation.z(),
+                headLocalRotation.w()).normalize();
+        return base.mul(headInCam).normalize();
+    }
+
+    /**
+     * 世界绝对头部跟随（如死亡布娃娃）：直接按模型根偏航与头骨局部旋转重建相机世界朝向四元数。
+     */
+    public static Quaternionf composeWorldHeadOrientation(float modelYawDegrees, Quaternionfc headLocalRotation) {
+        return new Quaternionf()
+                .rotateY((float) Math.toRadians(-modelYawDegrees))
+                .mul(headLocalRotation)
+                .rotateY((float) Math.PI)
+                .normalize();
+    }
+
+    public static Vec3 applyViewOffsets(Vec3 eye, Quaternionfc worldOrientation,
+                                        double forward, double vertical) {
+        Vector3f fwd = new Vector3f(0.0F, 0.0F, -1.0F).rotate(worldOrientation);
+        Vector3f up = new Vector3f(0.0F, 1.0F, 0.0F).rotate(worldOrientation);
+        return eye.add(
+                fwd.x * forward + up.x * vertical,
+                fwd.y * forward + up.y * vertical,
+                fwd.z * forward + up.z * vertical);
+    }
+
+    public static float[] extractYawPitchDegrees(Quaternionfc worldOrientation,
+                                                 float fallbackYaw, float fallbackPitch) {
+        Vector3f fwd = new Vector3f(0.0F, 0.0F, -1.0F).rotate(worldOrientation);
+        float clampedY = Math.clamp(-fwd.y, -1.0F, 1.0F);
+        float pitch = (float) Math.toDegrees(Math.asin(clampedY));
+        float yaw = (Math.abs(fwd.x) + Math.abs(fwd.z) > 1.0E-4F)
+                ? (float) Math.toDegrees(Math.atan2(-fwd.x, fwd.z))
+                : fallbackYaw;
+        return new float[]{yaw, Float.isFinite(pitch) ? pitch : fallbackPitch};
+    }
+
+    public static float rollDegrees(Quaternionfc worldOrientation) {
+        Vector3f right = new Vector3f(1.0F, 0.0F, 0.0F).rotate(worldOrientation);
+        float clamped = Math.clamp(Math.abs(right.y), 0.0F, 1.0F);
+        return (float) Math.toDegrees(Math.asin(clamped));
     }
 
     static Vec3 applyViewOffsets(Vec3 eye, float yawDegrees, float pitchDegrees,
@@ -163,9 +232,14 @@ public final class FirstPersonCamera {
         return new Vec3(Math.sin(yaw) * cosPitch, -Math.sin(pitch), Math.cos(yaw) * cosPitch);
     }
 
-    public record CameraPose(Vec3 position, float yaw, float pitch, boolean applyRotation) {
+    public record CameraPose(Vec3 position, float yaw, float pitch, boolean applyRotation, Quaternionf orientation) {
+        public CameraPose(Vec3 position, float yaw, float pitch, boolean applyRotation) {
+            this(position, yaw, pitch, applyRotation, null);
+        }
+
         public CameraPose {
             position = Objects.requireNonNull(position, "position");
+            orientation = orientation == null ? null : new Quaternionf(orientation);
         }
     }
 }

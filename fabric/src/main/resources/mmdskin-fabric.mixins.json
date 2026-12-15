@@ -23,6 +23,7 @@
     "MinecraftMixin",
     "MouseHandlerMixin",
     "KeyboardInputMixin",
+    "ScreenEffectRendererMixin",
     "EntityMixin",
     "GuiEntityRendererMixin",
     "PictureInPictureRendererMixin"

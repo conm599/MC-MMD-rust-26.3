@@ -135,6 +135,8 @@ final class NativeBindings {
 
     static native void GetEyeBonePosition(long modelHandle, float[] output);
 
+    static native void GetHeadCameraPose(long modelHandle, float[] output);
+
     static native String GetBoneNames(long modelHandle);
 
     static native int CopyBonePositionsToBuffer(long modelHandle, ByteBuffer destination);

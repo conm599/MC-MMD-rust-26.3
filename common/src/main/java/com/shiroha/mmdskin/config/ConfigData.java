@@ -92,6 +92,8 @@ public class ConfigData {
     public float physicsLodMaxDistance = 24.0f;
 
     public boolean firstPersonModelEnabled = false;
+    /** 第一人称下完全跟随角色头部旋转与倾斜（含死亡布娃娃；可能引起眩晕，默认关闭）。 */
+    public boolean firstPersonHeadFollowEnabled = false;
     public float firstPersonCameraForwardOffset = 0.0f;
     public float firstPersonCameraVerticalOffset = 0.0f;
     /** 是否根据模型身高/臂长缩放第一人称与服务端交互距离（默认关闭，保持原版史蒂夫触及距离）。 */

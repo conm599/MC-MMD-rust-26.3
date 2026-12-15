@@ -5,6 +5,8 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.shiroha.mmdskin.bridge.NativePortAdapters;
 import com.shiroha.mmdskin.bridge.runtime.NativeRagdollPort;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
+import com.shiroha.mmdskin.client.deathscreen.DeathCamFlightController;
+import com.shiroha.mmdskin.client.firstperson.FirstPersonCamera;
 import com.shiroha.mmdskin.client.animation.MmdAnimationIntent;
 import com.shiroha.mmdskin.client.draw.MmdDrawRequest;
 import com.shiroha.mmdskin.client.draw.PipelineVariant;
@@ -35,6 +37,7 @@ import net.minecraft.world.phys.Vec3;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.joml.Matrix4f;
+import org.joml.Quaternionf;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -43,6 +46,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.Optional;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -161,15 +165,10 @@ public final class RagdollManager {
     // ======== 死亡界面劫持（相机） ========
     private boolean cameraHijacked;
     private CameraType savedCameraType;
-    // ======== 死亡观战相机（单击进入：鼠标环视 + 滚轮缩放） ========
-    /** 是否处于"自由观战"状态（死亡屏单击进入，鼠标环视 + 滚轮缩放）。 */
-    private boolean deathCamObserve;
-    /** 自由观战的水平朝向（度）。 */
-    private float deathCamYaw;
-    /** 自由观战的俯仰角（度），默认略微俯视。 */
-    private float deathCamPitch = 25.0f;
-    /** 自由观战相机到支点的距离（格）。 */
-    private double deathCamDistance = 4.5;
+    // ======== 灵魂出窍相机（点击进入：锁定指针、WASD 全向穿墙飞行、内存区块边界） ========
+    private final DeathCamFlightController deathCamFlight = new DeathCamFlightController();
+    /** 尸体第一人称头骨位姿读取缓冲 [x, y, z, qx, qy, qz, qw, valid]。 */
+    private final float[] corpseHeadPoseBuf = new float[8];
     /** 当前世界（换世界 / 断线时清空尸体）。 */
     private Level trackedLevel;
 
@@ -221,6 +220,8 @@ public final class RagdollManager {
         long readyMs;
         /** 尸体模型实际渲染过的帧数（动画真正作用到骨骼的次数）。 */
         int renderedFrames;
+        /** 上一次推进骨骼/物理的 frameId（防止 CameraMixin 与 contribute 同帧重复计数/记预算）。 */
+        long lastAdvancedFrameId = Long.MIN_VALUE;
         /** 启物理成功的时刻（物理保持时长计时起点）。 */
         long ragdollReadyMs;
         /** 物理已冻结（静置提前休眠或保持期到点）：姿势保持、跳过布娃娃步进与 MMD 物理。 */
@@ -608,12 +609,30 @@ public final class RagdollManager {
                     // 外部销毁恢复：设置保存(reloadAll)/模型池清理会销毁所有实例，
                     // 尸体手里可能还攥着已销毁的旧实例——干净复位，等新实例加载后完整重来。
                     LOGGER.info("[Ragdoll] 尸体模型实例被外部销毁，等待重载: id={}", corpse.id);
+                    boolean wasRagdollReady = corpse.ragdollReady;
                     closeLease(corpse);
                     corpse.model = null;
                     corpse.renderReady = false;
                     corpse.ragdollReady = false;
                     corpse.deathAnimStarted = false;
                     corpse.renderedFrames = 0;
+                    corpse.readyMs = 0L;
+                    corpse.ragdollReadyMs = 0L;
+                    corpse.lastSettleCheckMs = 0L;
+                    corpse.lastAdvancedFrameId = Long.MIN_VALUE;
+                    corpse.physicsFrozen = false;
+                    corpse.autoFrozen = false;
+                    corpse.permanentFrozen = false;
+                    if (wasRagdollReady) {
+                        corpse.x = corpse.centerX;
+                        corpse.y = corpse.groundWorldY;
+                        corpse.z = corpse.centerZ;
+                        corpse.pendingParams[0] = 0.0F;
+                        corpse.pendingParams[1] = 0.0F;
+                        corpse.pendingParams[2] = 0.0F;
+                        corpse.pendingParams[3] = 0.0F;
+                        corpse.velocitySamples = 0;
+                    }
                 }
                 return;
             }
@@ -811,46 +830,13 @@ public final class RagdollManager {
             Matrix4f transform = new Matrix4f()
                     .translation((float) dx, (float) dy, (float) dz)
                     .rotateY((float) Math.toRadians(-corpse.yawDegrees));
-            MmdRenderSnapshot snapshot = new MmdRenderSnapshot(
-                    corpse.renderId,
-                    corpse.corpseKey,
-                    MmdEntityPose.standing(),
-                    MmdAnimationIntent.none(),
-                    new MmdModelMotion(
-                            (float) corpse.x,
-                            (float) corpse.y,
-                            (float) corpse.z,
-                            corpse.yawDegrees * DEGREES_TO_RADIANS,
-                            true),
-                    ModelTransform.from(transform),
-                    MmdRenderSnapshot.Visibility.OPAQUE,
-                    false,
-                    corpse.packedLight,
-                    distanceSquared,
-                    MmdRenderSnapshot.Context.WORLD);
+            MmdRenderSnapshot snapshot = buildCorpseSnapshot(corpse, transform, distanceSquared);
+            corpse.model.setFirstPersonMode(isLocalCorpseFirstPersonHeadFollowActive(corpse, minecraft));
             // 无论是否进入视锥都要推进模型：26.3 的动画/物理推进发生在 UpdateModel 里，
             // 只在绘制时推进的话，远离视线的尸体骨骼会一直停在绑定姿势（T-pose），
             // 后面按"2 秒兜底"启物理就会按 T-pose 摊开。
             // 例外：冻结后的尸体不再推进（姿势已定型，继续推进没有收益）。
-            if (shouldAdvanceCorpse(corpse)) {
-                if (corpse.ragdollReady) {
-                    float maxPhysDist = ConfigManager.getPhysicsLodMaxDistance();
-                    boolean withinRange = maxPhysDist <= 0.0F
-                            || distanceSquared <= (double) maxPhysDist * maxPhysDist;
-                    if (withinRange) {
-                        runtime.physicsBudget().record(instance.modelInstanceId(), distanceSquared, false);
-                    }
-                    instance.setPhysicsEnabled(withinRange && runtime.physicsBudget().isAllowed(instance.modelInstanceId()));
-                }
-                boolean allowLod = autoFreezeAndLodEnabled
-                        && corpse.ragdollReady
-                        && corpse.renderedFrames >= MIN_RENDERED_FRAMES;
-                runtime.frameUpdater().updateOnce(frameId, instance, snapshot, deltaSeconds, allowLod);
-                // 计数口径是"推进过的帧数"而不是"真正绘制过的帧数"：
-                // 26.3 把推进与绘制解耦了，远离视线的尸体每帧也在推进动画/骨骼，
-                // 却要等满 2 秒兜底才启物理，多余的延迟。
-                corpse.renderedFrames++;
-            }
+            advanceCorpseSimulation(corpse, runtime, frameId, deltaSeconds, snapshot, distanceSquared);
             if (!visible) {
                 continue;
             }
@@ -862,6 +848,122 @@ public final class RagdollManager {
                     null,
                     inCameraView);
         }
+    }
+
+    private static MmdRenderSnapshot buildCorpseSnapshot(Corpse corpse, Matrix4f transform, double distanceSquared) {
+        return new MmdRenderSnapshot(
+                corpse.renderId,
+                corpse.corpseKey,
+                MmdEntityPose.standing(),
+                MmdAnimationIntent.none(),
+                new MmdModelMotion(
+                        (float) corpse.x,
+                        (float) corpse.y,
+                        (float) corpse.z,
+                        corpse.yawDegrees * DEGREES_TO_RADIANS,
+                        true),
+                ModelTransform.from(transform),
+                MmdRenderSnapshot.Visibility.OPAQUE,
+                false,
+                corpse.packedLight,
+                distanceSquared,
+                MmdRenderSnapshot.Context.WORLD);
+    }
+
+    private void advanceCorpseSimulation(Corpse corpse, MmdClientRenderRuntime runtime,
+                                         long frameId, float deltaSeconds,
+                                         MmdRenderSnapshot snapshot, double distanceSquared) {
+        if (!shouldAdvanceCorpse(corpse) || corpse.lastAdvancedFrameId == frameId) {
+            return;
+        }
+        corpse.lastAdvancedFrameId = frameId;
+        MmdModelInstance instance = corpse.model;
+        if (corpse.ragdollReady) {
+            float maxPhysDist = ConfigManager.getPhysicsLodMaxDistance();
+            boolean withinRange = maxPhysDist <= 0.0F
+                    || distanceSquared <= (double) maxPhysDist * maxPhysDist;
+            if (withinRange) {
+                runtime.physicsBudget().record(instance.modelInstanceId(), distanceSquared, false);
+            }
+            instance.setPhysicsEnabled(withinRange && runtime.physicsBudget().isAllowed(instance.modelInstanceId()));
+        }
+        boolean allowLod = ConfigManager.isRagdollAutoFreezeAndLodEnabled()
+                && corpse.ragdollReady
+                && corpse.renderedFrames >= MIN_RENDERED_FRAMES;
+        runtime.frameUpdater().updateOnce(frameId, instance, snapshot, deltaSeconds, allowLod);
+        corpse.renderedFrames++;
+    }
+
+    private boolean isLocalCorpseFirstPersonHeadFollowActive(Corpse corpse, Minecraft minecraft) {
+        return minecraft != null
+                && minecraft.player != null
+                && corpse.sourceEntity == minecraft.player
+                && !deathCamFlight.isActive()
+                && minecraft.options != null
+                && minecraft.options.getCameraType() == CameraType.FIRST_PERSON
+                && ConfigManager.isFirstPersonModelEnabled()
+                && ConfigManager.isFirstPersonHeadFollowEnabled();
+    }
+
+    /**
+     * 当本地玩家死亡且处于「第一人称模型显示 + 完全跟随头部运动」时，
+     * 在 Camera.update 之前推进尸体模型物理与动作，并输出与头骨完全一致的第一人称相机位姿。
+     */
+    public Optional<FirstPersonCamera.CameraPose> resolveFirstPersonCorpseCameraPose(
+            Entity entity, long frameId, float deltaSeconds) {
+        if (!(entity instanceof LivingEntity living) || !living.isDeadOrDying()) {
+            return Optional.empty();
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.player != entity
+                || deathCamFlight.isActive()
+                || minecraft.options == null
+                || minecraft.options.getCameraType() != CameraType.FIRST_PERSON
+                || !ConfigManager.isFirstPersonModelEnabled()
+                || !ConfigManager.isFirstPersonHeadFollowEnabled()) {
+            return Optional.empty();
+        }
+        Corpse corpse = findCorpseForEntity(living);
+        if (corpse == null || !corpse.renderReady || corpse.model == null || corpse.model.handle() == 0L) {
+            return Optional.empty();
+        }
+        MmdClientRenderRuntime runtime = MmdClientRenderRuntime.currentIfInstalled().orElse(null);
+        if (runtime == null) {
+            return Optional.empty();
+        }
+
+        corpse.model.setFirstPersonMode(true);
+        MmdRenderSnapshot snapshot = buildCorpseSnapshot(corpse, new Matrix4f(), 0.0D);
+        advanceCorpseSimulation(corpse, runtime, frameId, deltaSeconds, snapshot, 0.0D);
+
+        if (!corpse.model.getHeadCameraPose(corpseHeadPoseBuf)) {
+            return Optional.empty();
+        }
+
+        Vec3 localScaled = new Vec3(
+                corpseHeadPoseBuf[0] * corpse.unitToMeter,
+                corpseHeadPoseBuf[1] * corpse.unitToMeter,
+                corpseHeadPoseBuf[2] * corpse.unitToMeter);
+        Vec3 eyeWorld = FirstPersonCamera.rotateEyeOffset(
+                new Vec3(corpse.x, corpse.y, corpse.z),
+                corpse.yawDegrees,
+                localScaled);
+        Quaternionf localHeadRot = new Quaternionf(
+                corpseHeadPoseBuf[3],
+                corpseHeadPoseBuf[4],
+                corpseHeadPoseBuf[5],
+                corpseHeadPoseBuf[6]).normalize();
+        Quaternionf worldOrientation = FirstPersonCamera.composeWorldHeadOrientation(
+                corpse.yawDegrees, localHeadRot);
+        Vec3 finalPos = FirstPersonCamera.applyViewOffsets(
+                eyeWorld,
+                worldOrientation,
+                ConfigManager.getFirstPersonCameraForwardOffset(),
+                ConfigManager.getFirstPersonCameraVerticalOffset());
+        float[] angles = FirstPersonCamera.extractYawPitchDegrees(
+                worldOrientation, corpse.yawDegrees, 0.0F);
+        return Optional.of(new FirstPersonCamera.CameraPose(
+                finalPos, angles[0], angles[1], true, worldOrientation));
     }
 
     /**
@@ -1047,88 +1149,101 @@ public final class RagdollManager {
      * <p>26.3 适配：{@code Entity.yHeadRot} 字段改为 {@code getYHeadRot()} 方法；
      * 鼠标抓取仍是 {@code MouseHandler.grabMouse()/releaseMouse()}（SDL 输入栈下未改名）。
      */
+    /**
+     * 切换灵魂出窍状态（死亡屏点击左按钮进入，右键或 ESC 退出）。
+     * 指针捕获由 {@code MouseHandlerMixin} 在不关闭死亡界面的前提下直接控制。
+     */
     public void toggleDeathCamObserve() {
-        Minecraft minecraft = Minecraft.getInstance();
-        deathCamObserve = !deathCamObserve;
-        if (deathCamObserve) {
-            deathCamYaw = minecraft.player != null ? minecraft.player.getYHeadRot() : deathCamYaw;
-            if (minecraft.mouseHandler != null) {
-                minecraft.mouseHandler.releaseMouse();
-            }
-        } else if (minecraft.mouseHandler != null && minecraft.gui.screen() == null) {
-            minecraft.mouseHandler.grabMouse();
+        if (deathCamFlight.isActive()) {
+            exitDeathCamObserve();
+            return;
         }
+        Minecraft minecraft = Minecraft.getInstance();
+        double px = 0.0;
+        double py = 64.0;
+        double pz = 0.0;
+        float startYaw = 0.0f;
+        if (minecraft.player != null) {
+            Corpse corpse = findCorpseForEntity(minecraft.player);
+            if (corpse != null) {
+                px = corpse.centerX;
+                py = corpse.centerY + (corpse.ragdollReady ? 1.1 : 1.5);
+                pz = corpse.centerZ;
+            } else {
+                px = minecraft.player.getX();
+                py = minecraft.player.getY() + 1.5;
+                pz = minecraft.player.getZ();
+            }
+            startYaw = minecraft.player.getYHeadRot();
+        }
+        deathCamFlight.enter(px, py, pz, startYaw, 18.0f);
+    }
+
+    /** 退出灵魂出窍，恢复死亡界面的按钮操作。 */
+    public void exitDeathCamObserve() {
+        deathCamFlight.exit();
     }
 
     public boolean isDeathCamObserve() {
-        return deathCamObserve;
+        return deathCamFlight.isActive();
     }
 
-    /** 自由观战鼠标环视（灵敏度跟随 MC 设置，不硬编码）。 */
+    public double getDeathCamSpeedMultiplier() {
+        return deathCamFlight.getSpeedMultiplier();
+    }
+
+    /** 灵魂出窍鼠标环视（灵敏度与原版一致）。 */
     public void deathCamMouseMove(double dx, double dy) {
-        double sensitivity = Minecraft.getInstance().options.sensitivity().get();
-        double degreesPerPx = 0.4 * (0.5 + sensitivity);
-        deathCamYaw -= (float) (dx * degreesPerPx);
-        deathCamPitch = (float) Mth.clamp(deathCamPitch - dy * degreesPerPx, -85.0, 85.0);
+        Minecraft minecraft = Minecraft.getInstance();
+        double sensitivity = minecraft.options != null ? minecraft.options.sensitivity().get() : 0.5;
+        deathCamFlight.onMouseMove(dx, dy, sensitivity);
     }
 
-    /** 自由观战滚轮缩放。 */
+    /** 灵魂出窍滚轮调节飞行速度。 */
     public void deathCamScroll(double delta) {
-        deathCamDistance = Mth.clamp(deathCamDistance - delta * 0.6, 0.8, 30.0);
+        deathCamFlight.onScroll(delta);
+    }
+
+    /**
+     * 每帧推进灵魂出窍自由飞行，并将移动范围严格限制在内存中已加载的区块内。
+     */
+    public void stepDeathCamFlight(
+            boolean forward, boolean back, boolean left, boolean right,
+            boolean up, boolean down, boolean sprint, boolean escapeDown) {
+        if (!deathCamFlight.isActive()) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.player == null || minecraft.level == null || !minecraft.player.isDeadOrDying()) {
+            deathCamFlight.exit();
+            return;
+        }
+        if (deathCamFlight.consumeEscapePress(escapeDown)) {
+            deathCamFlight.exit();
+            return;
+        }
+        deathCamFlight.step(
+                forward, back, left, right, up, down, sprint,
+                minecraft.level.getMinY(),
+                minecraft.level.getMaxY(),
+                minecraft.level::hasChunk,
+                System.nanoTime());
     }
 
     /**
      * 相机接管目标（{@code CameraMixin} 每帧调用）。
      *
-     * @return {x, y, z, yawDegrees, pitchDegrees}；非观战状态返回 null（不接管）
+     * @return {x, y, z, yawDegrees, pitchDegrees}；非灵魂出窍状态返回 null（不接管）
      */
     public double[] deathCamTarget() {
-        if (!deathCamObserve) {
+        if (!deathCamFlight.isActive()) {
             return null;
         }
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player == null || minecraft.level == null) {
             return null;
         }
-
-        // 支点：本地玩家的尸体位置（没有就玩家位置）+1m
-        double px;
-        double py;
-        double pz;
-        Corpse corpse = findCorpseForEntity(minecraft.player);
-        if (corpse != null) {
-            px = corpse.centerX;
-            py = corpse.centerY + (corpse.ragdollReady ? 0.35 : 1.0);
-            pz = corpse.centerZ;
-        } else {
-            px = minecraft.player.getX();
-            py = minecraft.player.getY() + 1.0;
-            pz = minecraft.player.getZ();
-        }
-
-        // 期望相机位置 = 支点 - 视线 × 距离；被地形挡住时像原版第三人称一样拉近
-        double radYaw = Math.toRadians(deathCamYaw);
-        double radPitch = Math.toRadians(deathCamPitch);
-        double lx = -Math.sin(radYaw) * Math.cos(radPitch);
-        double ly = -Math.sin(radPitch);
-        double lz = Math.cos(radYaw) * Math.cos(radPitch);
-        Vec3 pivot = new Vec3(px, py, pz);
-        Vec3 desired = pivot.subtract(lx * deathCamDistance, ly * deathCamDistance, lz * deathCamDistance);
-        try {
-            ClipContext clip = new ClipContext(
-                    pivot, desired,
-                    ClipContext.Block.COLLIDER,
-                    ClipContext.Fluid.NONE,
-                    minecraft.player);
-            HitResult hit = minecraft.level.clip(clip);
-            if (hit.getType() != HitResult.Type.MISS) {
-                desired = hit.getLocation().add(lx * 0.2, ly * 0.2, lz * 0.2);
-            }
-        } catch (Exception ignored) {
-            // 射线失败时保持期望位置
-        }
-
-        return new double[]{desired.x, desired.y, desired.z, deathCamYaw, deathCamPitch};
+        return deathCamFlight.targetSnapshot();
     }
 
     private void tickCameraHijack(Minecraft minecraft) {
@@ -1136,7 +1251,12 @@ public final class RagdollManager {
         if (localDead && !cameraHijacked && ConfigManager.isHijackDeathScreen()) {
             if (minecraft.options != null) {
                 savedCameraType = minecraft.options.getCameraType();
-                minecraft.options.setCameraType(CameraType.THIRD_PERSON_BACK);
+                boolean keepFirstPerson = savedCameraType == CameraType.FIRST_PERSON
+                        && ConfigManager.isFirstPersonModelEnabled()
+                        && ConfigManager.isFirstPersonHeadFollowEnabled();
+                if (!keepFirstPerson) {
+                    minecraft.options.setCameraType(CameraType.THIRD_PERSON_BACK);
+                }
                 cameraHijacked = true;
             }
         } else if (!localDead && cameraHijacked) {
@@ -1149,10 +1269,10 @@ public final class RagdollManager {
             minecraft.options.setCameraType(savedCameraType);
         }
         cameraHijacked = false;
-        // 退出死亡状态时必须把自由观战关掉并把鼠标抓回，否则鼠标会一直飘在屏幕上。
-        if (deathCamObserve) {
-            deathCamObserve = false;
-            if (minecraft.mouseHandler != null && minecraft.gui.screen() == null) {
+        // 退出死亡状态时必须把灵魂出窍关掉并把鼠标抓回，否则鼠标会一直飘在屏幕上。
+        if (deathCamFlight.isActive()) {
+            deathCamFlight.exit();
+            if (minecraft != null && minecraft.mouseHandler != null && minecraft.gui.screen() == null) {
                 minecraft.mouseHandler.grabMouse();
             }
         }

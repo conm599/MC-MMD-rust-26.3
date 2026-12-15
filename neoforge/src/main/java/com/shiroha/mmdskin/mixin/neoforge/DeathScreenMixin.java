@@ -80,6 +80,13 @@ public abstract class DeathScreenMixin {
         ci.cancel();
 
         DeathScreen self = mmd$self();
+        RagdollManager ragdoll = RagdollManager.getInstance();
+        if (ragdoll.isDeathCamObserve()) {
+            String speedText = String.format(java.util.Locale.ROOT, "%.1f", ragdoll.getDeathCamSpeedMultiplier());
+            Component hint = Component.translatable("gui.mmdskin.death_screen_soul_flight_hud", speedText);
+            graphics.centeredText(self.getFont(), hint, self.width / 2, self.height - 24, 0xFFEAF2FF);
+            return;
+        }
         DeathScreenButtons.Rect[] rects = DeathScreenButtons.layout(self.width, self.height);
         int hovered = DeathScreenButtons.indexAt(mouseX, mouseY, self.width, self.height);
         Component freeLookLabel = Component.translatable("gui.mmdskin.death_screen_free_look");

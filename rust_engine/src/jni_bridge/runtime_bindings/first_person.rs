@@ -66,6 +66,49 @@ pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetEyeBone
     });
 }
 
+// 获取头部第一人称跟随相机实时位置与朝向（模型局部空间）
+// out 至少需要 8 个 float：[posX, posY, posZ, qx, qy, qz, qw, valid(1.0/0.0)]
+#[no_mangle]
+#[allow(unused_mut)]
+pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetHeadCameraPose(
+    mut env: JNIEnv,
+    _class: JClass,
+    model: jlong,
+    out: JFloatArray,
+) {
+    bridge_or("GetHeadCameraPose", (), || {
+        if out.is_null() {
+            return Ok(());
+        }
+        let len = env.get_array_length(&out).map_err(|error| {
+            clear_pending_jni_exception(&env);
+            BridgeError::InvalidData(format!("GetHeadCameraPose: get_array_length failed: {error}"))
+        })?;
+        if len < 8 {
+            return Ok(());
+        }
+        let model_arc = NATIVE_RUNTIME.model(ModelHandle::from_raw(model)?)?;
+        let mut m = model_arc.lock()?;
+        let (pos, rot, valid) = m.get_head_camera_pose();
+        let buf: [f32; 8] = [
+            pos[0],
+            pos[1],
+            pos[2],
+            rot[0],
+            rot[1],
+            rot[2],
+            rot[3],
+            if valid { 1.0 } else { 0.0 },
+        ];
+        env.set_float_array_region(&out, 0, &buf).map_err(|error| {
+            clear_pending_jni_exception(&env);
+            BridgeError::InvalidData(format!(
+                "GetHeadCameraPose: set_float_array_region failed: {error}"
+            ))
+        })
+    });
+}
+
 // 获取所有骨骼名称（JSON 数组格式）
 #[no_mangle]
 pub extern "system" fn Java_com_shiroha_mmdskin_bridge_NativeBindings_GetBoneNames(

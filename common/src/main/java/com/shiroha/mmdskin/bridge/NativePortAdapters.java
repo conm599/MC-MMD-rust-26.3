@@ -166,6 +166,11 @@ public final class NativePortAdapters {
         }
 
         @Override
+        public void getHeadCameraPose(long modelHandle, float[] output) {
+            NativeBindings.GetHeadCameraPose(modelHandle, output);
+        }
+
+        @Override
         public void setEyeTrackingEnabled(long modelHandle, boolean enabled) {
             NativeBindings.SetEyeTrackingEnabled(modelHandle, enabled);
         }
