@@ -58,6 +58,7 @@ public abstract class AbstractMmdSkinConfig implements ConfigManager.IConfigProv
     @Override public float getPhysicsLodMaxDistance() { return data.physicsLodMaxDistance; }
 
     @Override public boolean isFirstPersonModelEnabled() { return data.firstPersonModelEnabled; }
+    @Override public boolean isFirstPersonHeadFollowEnabled() { return data.firstPersonHeadFollowEnabled; }
     @Override public float getFirstPersonCameraForwardOffset() { return data.firstPersonCameraForwardOffset; }
     @Override public float getFirstPersonCameraVerticalOffset() { return data.firstPersonCameraVerticalOffset; }
     @Override public boolean isModelHeightArmReachEnabled() { return data.modelHeightArmReachEnabled; }

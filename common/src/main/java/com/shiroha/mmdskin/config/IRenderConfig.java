@@ -33,6 +33,8 @@ public interface IRenderConfig {
 
     default boolean isFirstPersonModelEnabled() { return false; }
 
+    default boolean isFirstPersonHeadFollowEnabled() { return false; }
+
     default float getFirstPersonCameraForwardOffset() { return 0.0f; }
 
     default float getFirstPersonCameraVerticalOffset() { return 0.0f; }

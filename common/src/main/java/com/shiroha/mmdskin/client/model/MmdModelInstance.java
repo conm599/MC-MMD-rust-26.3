@@ -183,6 +183,26 @@ public final class MmdModelInstance implements FrameUpdateTarget, DrawModelRef, 
         modelRuntime.setPhysicsEnabled(requireOpenHandle(), enabled);
     }
 
+    public void setFirstPersonMode(boolean enabled) {
+        modelAccess.setFirstPersonMode(requireOpenHandle(), enabled);
+    }
+
+    /** 读取实时头部相机姿态（模型局部空间 [x, y, z, qx, qy, qz, qw, valid]），返回是否有效。 */
+    public boolean getHeadCameraPose(float[] out8) {
+        if (out8 == null || out8.length < 8) {
+            return false;
+        }
+        long currentHandle = handle;
+        if (closed.get() || currentHandle == 0L) {
+            return false;
+        }
+        modelAccess.getHeadCameraPose(currentHandle, out8);
+        return out8[7] > 0.5F
+                && Float.isFinite(out8[0]) && Float.isFinite(out8[1]) && Float.isFinite(out8[2])
+                && Float.isFinite(out8[3]) && Float.isFinite(out8[4])
+                && Float.isFinite(out8[5]) && Float.isFinite(out8[6]);
+    }
+
     public boolean setGpuSkinningEnabled(boolean enabled) {
         if (gpuSkinningRequested == enabled) {
             return !enabled || gpuSkinningEnabled;

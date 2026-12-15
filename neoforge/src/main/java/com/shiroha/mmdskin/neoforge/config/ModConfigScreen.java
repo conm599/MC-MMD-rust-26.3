@@ -75,6 +75,17 @@ public final class ModConfigScreen {
             .build());
 
         category.addEntry(entryBuilder
+            .startBooleanToggle(Component.translatable("gui.mmdskin.mod_settings.first_person_head_follow"), data.firstPersonHeadFollowEnabled)
+            .setDefaultValue(false)
+            .setTooltip(Component.translatable("gui.mmdskin.mod_settings.first_person_head_follow.tooltip"))
+            .setSaveConsumer(value -> data.firstPersonHeadFollowEnabled = value)
+            .build());
+
+        category.addEntry(entryBuilder
+            .startTextDescription(Component.translatable("gui.mmdskin.mod_settings.first_person_head_follow.warning"))
+            .build());
+
+        category.addEntry(entryBuilder
             .startIntSlider(
                 Component.translatable("gui.mmdskin.mod_settings.first_person_camera_forward_offset"),
                 Math.round(data.firstPersonCameraForwardOffset * 1000.0F),

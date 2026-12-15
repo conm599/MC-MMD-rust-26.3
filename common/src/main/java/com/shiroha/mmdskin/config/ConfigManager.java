@@ -212,6 +212,10 @@ public final class ConfigManager {
         return provider != null ? provider.isFirstPersonModelEnabled() : false;
     }
 
+    public static boolean isFirstPersonHeadFollowEnabled() {
+        return provider != null && provider.isFirstPersonHeadFollowEnabled();
+    }
+
     public static float getFirstPersonCameraForwardOffset() {
         return provider != null ? provider.getFirstPersonCameraForwardOffset() : 0.0f;
     }

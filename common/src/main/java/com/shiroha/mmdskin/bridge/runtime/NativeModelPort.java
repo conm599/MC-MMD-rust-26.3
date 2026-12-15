@@ -15,6 +15,8 @@ public interface NativeModelPort {
 
     void getEyeBonePosition(long modelHandle, float[] output);
 
+    default void getHeadCameraPose(long modelHandle, float[] output) {}
+
     void setEyeTrackingEnabled(long modelHandle, boolean enabled);
 
     void setEyeMaxAngle(long modelHandle, float maxAngle);

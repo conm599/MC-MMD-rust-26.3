@@ -1260,6 +1260,29 @@ impl MmdModel {
             .unwrap_or(Quat::IDENTITY)
     }
 
+    /// 获取第一人称头部完全跟随相机的实时位置与朝向四元数（模型局部空间）。
+    /// 返回 `(position_model, quaternion_xyzw, valid)`。
+    pub fn get_head_camera_pose(&mut self) -> ([f32; 3], [f32; 4], bool) {
+        if !self.head_detection_initialized {
+            self.init_head_detection();
+        }
+
+        let rot = self.current_head_rotation();
+        let has_head = self.head_bone_index.is_some();
+        let pos = if self.eye_bone_pair.is_some() || self.eye_bone_index.is_some() {
+            self.get_eye_bone_animated_position()
+        } else if let Some(idx) = self.head_bone_index {
+            let head_pos = self.bone_manager.get_global_transform(idx).w_axis.truncate();
+            head_pos + rot * Vec3::new(0.0, 0.9, 0.9)
+        } else {
+            Vec3::ZERO
+        };
+
+        let valid =
+            has_head && pos.is_finite() && rot.is_finite() && rot.length_squared() > 1e-6;
+        ([pos.x, pos.y, pos.z], [rot.x, rot.y, rot.z, rot.w], valid)
+    }
+
     /// 初始化动画状态
     pub fn initialize_animation(&mut self) {
         self.bone_manager.reset_all_transforms();

@@ -24,6 +24,7 @@
     "MinecraftMixin",
     "MouseHandlerMixin",
     "NeoForgeEntityBaseRenderMixin",
+    "ScreenEffectRendererMixin",
     "compat.VivecraftVRArmHelperMixin",
     "GuiEntityRendererMixin",
     "PictureInPictureRendererMixin",
