@@ -1,8 +1,7 @@
-// 负责 NeoForge 侧网络 Payload 注册、模型分发推送与玩家退出清理。
+// 负责 NeoForge 侧网络 Payload 注册与玩家退出清理。
 package com.shiroha.mmdskin.neoforge.register;
 
 import com.shiroha.mmdskin.MmdSkin;
-import com.shiroha.mmdskin.distrib.ModelDistributionService;
 import com.shiroha.mmdskin.neoforge.network.MmdSkinPayload;
 import com.shiroha.mmdskin.neoforge.stage.NeoForgeStageSessionRegistry;
 import com.shiroha.mmdskin.player.sync.ViewpointSyncState;
@@ -22,7 +21,6 @@ import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
@@ -46,66 +44,9 @@ public class MmdSkinRegisterCommon {
     private static final Identifier ENTITY_REACH_MODIFIER_ID =
             Identifier.fromNamespaceAndPath("mmdskin", "model_arm_entity_reach");
 
-    /**
-     * 推送可分发模型清单给玩家。
-     */
-    public static void sendManifestTo(ServerPlayer player) {
-        if (player == null || !ModelDistributionService.isEnabled()) {
-            return;
-        }
-        byte[] payload = ModelDistributionService.buildManifestList();
-        if (payload == null || payload.length == 0) {
-            return;
-        }
-        PacketDistributor.sendToPlayer(player,
-                MmdSkinPayload.createBinary(NetworkOpCode.DISTRIB_MANIFEST, player.getUUID(), payload));
-    }
-
     public static void Register() {
-        // 玩家进服：推送可分发模型清单
-        NeoForge.EVENT_BUS.addListener(MmdSkinRegisterCommon::onPlayerLoggedIn);
-        // 玩家退出：清理模型登记表、分发队列与舞台会话
+        // 玩家退出：清理模型登记表与舞台会话
         NeoForge.EVENT_BUS.addListener(MmdSkinRegisterCommon::onPlayerLoggedOut);
-        // 服务端 tick：按房主配置的速率把排队中的模型分块推给客户端；
-        // 房主改了配置就实时把新清单推给在线玩家（不用重连）
-        NeoForge.EVENT_BUS.addListener(MmdSkinRegisterCommon::onServerTick);
-
-        ModelDistributionService.setSender(new ModelDistributionService.Sender() {
-            @Override
-            public void sendManifest(Object handle, byte[] payload) {
-                sendTo((ServerPlayer) handle, NetworkOpCode.DISTRIB_MANIFEST, payload);
-            }
-
-            @Override
-            public void sendOffer(Object handle, byte[] payload) {
-                sendTo((ServerPlayer) handle, NetworkOpCode.DISTRIB_OFFER, payload);
-            }
-
-            @Override
-            public void sendChunk(Object handle, byte[] payload) {
-                sendTo((ServerPlayer) handle, NetworkOpCode.DISTRIB_CHUNK, payload);
-            }
-
-            @Override
-            public void sendComplete(Object handle, String modelName) {
-                ServerPlayer player = (ServerPlayer) handle;
-                if (player == null) {
-                    return;
-                }
-                PacketDistributor.sendToPlayer(player,
-                        MmdSkinPayload.createString(
-                                NetworkOpCode.DISTRIB_COMPLETE, player.getUUID(), modelName == null ? "" : modelName));
-            }
-
-            private void sendTo(ServerPlayer player, int opCode, byte[] payload) {
-                if (player == null) {
-                    return;
-                }
-                PacketDistributor.sendToPlayer(player,
-                        MmdSkinPayload.createBinary(
-                                opCode, player.getUUID(), payload == null ? new byte[0] : payload));
-            }
-        });
     }
 
     public static void onRegisterPayloadHandlers(RegisterPayloadHandlersEvent event) {
@@ -119,7 +60,7 @@ public class MmdSkinRegisterCommon {
     }
 
     /**
-     * 服务端收包：处理模型选择 / 全量模型请求 / 模型分发请求 / 舞台消息，
+     * 服务端收包：处理模型选择 / 全量模型请求 / 视点同步 / 舞台消息，
      * 其余操作码广播给其他玩家。
      */
     private static void handleServerPayload(MmdSkinPayload payload, IPayloadContext context) {
@@ -143,21 +84,6 @@ public class MmdSkinRegisterCommon {
                 MmdSkinPayload reply = MmdSkinPayload.createString(NetworkOpCode.MODEL_SELECT, modelOwnerUUID, modelName);
                 PacketDistributor.sendToPlayer(player, reply);
             }));
-            return;
-        }
-
-        // 模型分发：客户端请求某个模型（带断点续传偏移），格式 "模型名|首个未完成的文件相对路径"
-        if (opCode == NetworkOpCode.DISTRIB_REQUEST) {
-            String request = payload.stringArg();
-            if (request != null && !request.isEmpty()) {
-                context.enqueueWork(() -> {
-                    int separator = request.lastIndexOf('|');
-                    String modelName = separator > 0 ? request.substring(0, separator) : request;
-                    String firstIncompletePath = separator > 0 ? request.substring(separator + 1) : "";
-                    ModelDistributionService.enqueueModel(
-                            player, player.getUUID(), modelName, firstIncompletePath);
-                });
-            }
             return;
         }
 
@@ -208,12 +134,6 @@ public class MmdSkinRegisterCommon {
             return;
         }
 
-        // 分发相关的操作码必须早退：它们是"服务器 → 某个客户端"的定向消息，
-        // 不能落到下面的广播分支被群发给所有其他玩家。
-        if (NetworkOpCode.isDistribution(opCode)) {
-            return;
-        }
-
         MmdSkinPayload corrected = new MmdSkinPayload(
                 opCode, realUUID, payload.intArg(), payload.entityId(), payload.stringArg(), payload.binaryData());
 
@@ -234,17 +154,10 @@ public class MmdSkinRegisterCommon {
         context.enqueueWork(() -> com.shiroha.mmdskin.neoforge.network.MmdSkinNetworkPack.handlePayload(payload));
     }
 
-    private static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            sendManifestTo(player);
-        }
-    }
-
     private static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player && player.level().getServer() != null) {
             resetPlayerViewpointAttributes(player);
             ServerModelRegistry.onPlayerLeave(player.getUUID());
-            ModelDistributionService.onPlayerLeave(player.getUUID());
             NeoForgeStageSessionRegistry.getInstance().onPlayerDisconnect(player.level().getServer(), player);
         }
     }
@@ -293,23 +206,6 @@ public class MmdSkinRegisterCommon {
         AttributeInstance instance = player.getAttribute(attribute);
         if (instance != null) {
             instance.removeModifier(modifierId);
-        }
-    }
-
-    private static void onServerTick(ServerTickEvent.Post event) {
-        ModelDistributionService.tickServer();
-        if (!ModelDistributionService.pollConfigChange()) {
-            return;
-        }
-        byte[] payload = ModelDistributionService.buildManifestList();
-        if (payload == null || payload.length == 0) {
-            return;
-        }
-        MinecraftServer server = event.getServer();
-        for (ServerPlayer online : server.getPlayerList().getPlayers()) {
-            PacketDistributor.sendToPlayer(online,
-                    MmdSkinPayload.createBinary(
-                            NetworkOpCode.DISTRIB_MANIFEST, online.getUUID(), payload));
         }
     }
 }

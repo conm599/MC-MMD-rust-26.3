@@ -11,8 +11,6 @@ public abstract class AbstractMmdSkinConfig implements ConfigManager.IConfigProv
     @Override public boolean isLightingEnabled() { return data.lightingEnabled; }
     @Override public boolean isGpuSkinningEnabled() { return data.gpuSkinningEnabled; }
     @Override public int getModelPoolMaxCount() { return data.modelPoolMaxCount; }
-    @Override public boolean isAutoDownloadNearbyModels() { return data.autoDownloadNearbyModels; }
-    @Override public int getAutoDownloadRadius() { return data.autoDownloadRadius; }
     @Override public boolean isPerformanceProfilingEnabled() { return data.performanceProfilingEnabled; }
     @Override public int getPerformanceLogIntervalSeconds() { return data.performanceLogIntervalSeconds; }
     @Override public int getMaxVisibleModelsPerFrame() { return data.maxVisibleModelsPerFrame; }
@@ -78,6 +76,7 @@ public abstract class AbstractMmdSkinConfig implements ConfigManager.IConfigProv
     @Override public boolean isRagdollAutoFreezeAndLodEnabled() { return data.ragdollAutoFreezeAndLodEnabled; }
     @Override public boolean isRagdollWorldInteractionEnabled() { return data.ragdollWorldInteractionEnabled; }
     @Override public String getRagdollWorldInteractionTier() { return data.ragdollWorldInteractionTier; }
+    @Override public boolean isRagdollBetaReloadPreserveEnabled() { return data.ragdollBetaReloadPreserve; }
     @Override public boolean isDebugHudEnabled() { return data.debugHudEnabled; }
     @Override public int getTextureCacheBudgetMB() { return data.textureCacheBudgetMB; }
     @Override public String getMobModelReplacement(String entityTypeId) {

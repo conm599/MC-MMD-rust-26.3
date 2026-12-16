@@ -38,18 +38,13 @@ public final class PathConstants {
     public static final String PMD_EXTENSION = ".pmd";
     public static final String[] AUDIO_EXTENSIONS = {".mp3", ".ogg", ".wav"};
 
-    public static final String RESOURCE_DOWNLOAD_URL =
-        "https://github.com/Gengorou-C/3d-skin-C/releases/download/requiredFiles/3d-skin.zip";
-    public static final String RESOURCE_ZIP_NAME = "3d-skin.zip";
-
     private PathConstants() {}
 
     /**
      * 游戏根目录。
      *
      * <p><b>本类不得 import 任何 {@code net.minecraft.client.*} 的类</b>：
-     * 它在服务端也会被执行（模型分发要读 {@code 3d-skin/EntityPlayer} 目录），
-     * 而专用服务器 jar 里根本没有 {@code net.minecraft.client.Minecraft} 这个类，
+     * 它可能在服务端或独立逻辑中被调用，而专用服务器 jar 里没有 {@code net.minecraft.client.Minecraft}，
      * 一旦引用就是 NoClassDefFoundError。游戏目录由平台层通过
      * {@link GameDirectoryProvider} 注入（Fabric 的 {@code onInitialize()}）。
      */

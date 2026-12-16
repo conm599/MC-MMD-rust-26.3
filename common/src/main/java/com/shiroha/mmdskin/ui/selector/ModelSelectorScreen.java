@@ -2,7 +2,6 @@
 package com.shiroha.mmdskin.ui.selector;
 
 import com.mojang.blaze3d.platform.InputConstants;
-import com.shiroha.mmdskin.distrib.ModelDistributionClient;
 import com.shiroha.mmdskin.ui.chrome.TranslucentTrayChrome;
 import com.shiroha.mmdskin.ui.network.PlayerModelSyncManager;
 import com.shiroha.mmdskin.ui.selector.application.ModelSelectionApplicationService;
@@ -37,19 +36,13 @@ public class ModelSelectorScreen extends Screen {
 
     private final List<ModelSelectionApplicationService.ModelCard> modelCards = new ArrayList<>();
 
-    /** 列表顶部"服务器模型分发"入口的哨兵卡片名（不是真的模型）。 */
-    private static final String DISTRIBUTION_CARD_KEY = "__mmd_distribution_entry__";
-
     /** 列表顶部"本地指定玩家模型"入口的哨兵卡片名（不是真的模型）。 */
     private static final String OVERRIDE_CARD_KEY = "__mmd_player_override_entry__";
 
     private String currentModel;
     private boolean pendingClose;
     private String pendingSettingsModel;
-    private boolean pendingDistribution;
     private boolean pendingForcedAssign;
-    private int distributionCount;
-    private long lastDistributionSyncMs;
     private float targetScroll;
     private float animatedScroll;
     private int hoveredCard = -1;
@@ -65,7 +58,6 @@ public class ModelSelectorScreen extends Screen {
 
     public ModelSelectorScreen() {
         super(Component.translatable("gui.mmdskin.model_selector"));
-        // 模型分发功能因技术原因暂从 UI 隐藏，保留核心模块以待后续重构移除
         reloadModelCards();
     }
 
@@ -123,9 +115,6 @@ public class ModelSelectorScreen extends Screen {
                 pendingForcedAssign = true;
                 return true;
             }
-            if (DISTRIBUTION_CARD_KEY.equals(cardName)) {
-                return true;
-            }
             selectModel(cardName);
             return true;
         }
@@ -160,9 +149,8 @@ public class ModelSelectorScreen extends Screen {
         TranslucentTrayChrome.drawPanel(guiGraphics, layout.panel.x, layout.panel.y, layout.panel.w, layout.panel.h);
 
         guiGraphics.text(this.font, this.title.getString(), layout.header.x, layout.header.y + 1, TranslucentTrayChrome.TITLE_TEXT, false);
-        // 列表里多了一条"本地指定玩家模型"哨兵，可能还有一条"服务器分发"哨兵，
-        // 计数时要把这些哨兵和"默认"那条一起扣掉
-        int pseudoCards = 2 + (sentinelIndex(DISTRIBUTION_CARD_KEY) >= 0 ? 1 : 0);
+        // 列表里多了一条"本地指定玩家模型"哨兵与"默认"那条，计数时一起扣掉
+        int pseudoCards = 2;
         String stats = Component.translatable(
                 "gui.mmdskin.model_selector.stats",
                 Math.max(0, modelCards.size() - pseudoCards),
@@ -210,7 +198,6 @@ public class ModelSelectorScreen extends Screen {
     }
 
     private void updateLayout() {
-        syncDistributionEntry();
         int panelWidth = Math.clamp(Math.round(this.width * 0.14f), MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
         int panelHeight = Math.max(MIN_WINDOW_HEIGHT, this.height - WINDOW_MARGIN * 2);
         int panelX = this.width - panelWidth - WINDOW_MARGIN;
@@ -288,8 +275,7 @@ public class ModelSelectorScreen extends Screen {
     private void reloadModelCards() {
         modelCards.clear();
         modelCards.addAll(SERVICE.loadModelCards());
-        // "服务器分发"哨兵卡片由 syncDistributionEntry 统一维护，这里先把状态清掉
-        distributionCount = -1;
+        modelCards.add(0, new ModelSelectionApplicationService.ModelCard(OVERRIDE_CARD_KEY, false));
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player != null) {
             String effective = PlayerModelSyncManager.getPlayerModel(
@@ -298,48 +284,6 @@ public class ModelSelectorScreen extends Screen {
         } else {
             currentModel = SERVICE.getCurrentModel();
         }
-    }
-
-    /** 找哨兵卡片在列表里的下标；没有则返回 -1。 */
-    private int sentinelIndex(String key) {
-        for (int i = 0; i < modelCards.size(); i++) {
-            if (key.equals(modelCards.get(i).displayName())) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * 同步列表顶部的两个入口哨兵："指定玩家模型"（恒定）与"服务器模型分发"（有可分发模型时才有）。
-     *
-     * <p>服务器可能在本界面打开之后才把清单推过来，所以隔一小段时间对一次账：
-     * 数量变了就重挂哨兵卡片，N 不会停在旧值上。
-     */
-    private void syncDistributionEntry() {
-        long now = System.currentTimeMillis();
-        if (now - lastDistributionSyncMs < 1000L) {
-            return;
-        }
-        lastDistributionSyncMs = now;
-        int count = ModelDistributionClient.availableModels().size();
-        if (count == distributionCount) {
-            return;
-        }
-        distributionCount = count;
-
-        int distributionIndex = sentinelIndex(DISTRIBUTION_CARD_KEY);
-        if (distributionIndex >= 0) {
-            modelCards.remove(distributionIndex);
-        }
-        int forcedIndex = sentinelIndex(OVERRIDE_CARD_KEY);
-        if (forcedIndex >= 0) {
-            modelCards.remove(forcedIndex);
-        }
-
-        // "本地指定玩家模型"永远在最上面（模型分发入口已暂行隐藏）
-        modelCards.add(0, new ModelSelectionApplicationService.ModelCard(OVERRIDE_CARD_KEY, false));
-        distributionCount = 0;
     }
 
     private void refreshModels() {
@@ -369,10 +313,6 @@ public class ModelSelectorScreen extends Screen {
             minecraft.gui.setScreen(new PlayerModelOverrideScreen(this));
             return;
         }
-        if (pendingDistribution && minecraft.gui.screen() == this) {
-            pendingDistribution = false;
-            return;
-        }
         if (pendingSettingsModel != null && minecraft.gui.screen() == this) {
             String modelName = pendingSettingsModel;
             pendingSettingsModel = null;
@@ -396,12 +336,6 @@ public class ModelSelectorScreen extends Screen {
     private String buildCardLabel(ModelSelectionApplicationService.ModelCard card) {
         if (OVERRIDE_CARD_KEY.equals(card.displayName())) {
             String label = Component.translatable("gui.mmdskin.override.entry").getString();
-            int maxWidth = Math.max(20, layout.listBox.w - 11);
-            return this.font.plainSubstrByWidth(label, maxWidth);
-        }
-        if (DISTRIBUTION_CARD_KEY.equals(card.displayName())) {
-            String label = Component.translatable("gui.mmdskin.distribution.entry", distributionCount).getString();
-            // 卡片有固定宽度，超长要截断，否则会顶出屏幕
             int maxWidth = Math.max(20, layout.listBox.w - 11);
             return this.font.plainSubstrByWidth(label, maxWidth);
         }

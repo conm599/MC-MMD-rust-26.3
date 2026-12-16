@@ -7,7 +7,6 @@ import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.config.UIConstants;
 import com.shiroha.mmdskin.debug.client.PerformanceHud;
 import com.shiroha.mmdskin.debug.client.RapidDeathTestController;
-import com.shiroha.mmdskin.distrib.ModelDistributionClient;
 import com.shiroha.mmdskin.neoforge.network.MmdSkinNetworkPack;
 import com.shiroha.mmdskin.neoforge.network.MmdSkinPayload;
 import com.shiroha.mmdskin.player.ragdoll.RagdollManager;
@@ -126,8 +125,6 @@ final class NeoForgeClientRuntimeHooks {
         MmdSkinRendererPlayerHelper.onDisconnect();
         BoneSyncManager.onDisconnect();
         StageSessionService.getInstance().onDisconnect();
-        // 断线时清掉上一台服务器的分发清单，别把别的服的模型留在列表里
-        ModelDistributionClient.onDisconnect();
     }
 
     @SubscribeEvent
