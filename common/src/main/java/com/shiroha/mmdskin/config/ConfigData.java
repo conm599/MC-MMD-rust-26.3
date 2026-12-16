@@ -113,6 +113,8 @@ public class ConfigData {
     public String ragdollWorldInteractionTier = "MEDIUM";
     /** 测试版重载方式（默认关闭）：开启时沿用旧版在重载后保留并重建现存布娃娃；关闭时直接无差别清除布娃娃。 */
     public boolean ragdollBetaReloadPreserve = false;
+    /** 死亡一定创建尸体（默认关闭）：开启后在死亡事件/死亡包到达瞬间登记尸体，不依赖渲染帧捕获（解决立即重生不生成尸体的问题）。 */
+    public boolean ragdollForceCreateOnDeath = false;
 
     public int textureCacheBudgetMB = 256;
     public boolean debugHudEnabled = false;

@@ -149,7 +149,17 @@ class ConfigDataTest {
     void shouldDefaultRagdollAutoFreezeOffAndClampPhysicsKeepToAtLeastFiveSeconds() throws Exception {
         ConfigData data = new ConfigData();
         assertFalse(data.ragdollAutoFreezeAndLodEnabled);
+        assertFalse(data.ragdollForceCreateOnDeath);
         assertEquals(5, data.ragdollPhysicsKeepSeconds);
+
+        try {
+            ConfigManager.init(new AbstractMmdSkinConfig(data) {});
+            assertFalse(ConfigManager.isRagdollForceCreateOnDeath());
+            data.ragdollForceCreateOnDeath = true;
+            assertTrue(ConfigManager.isRagdollForceCreateOnDeath());
+        } finally {
+            ConfigManager.init(null);
+        }
 
         data.ragdollPhysicsKeepSeconds = 1;
         invokeNormalize(data);

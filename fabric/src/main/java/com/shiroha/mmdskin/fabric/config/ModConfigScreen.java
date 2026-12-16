@@ -537,6 +537,15 @@ public final class ModConfigScreen {
 
         category.addEntry(entryBuilder
                 .startBooleanToggle(
+                        Component.translatable("gui.mmdskin.mod_settings.ragdoll_force_create_on_death"),
+                        data.ragdollForceCreateOnDeath)
+                .setDefaultValue(false)
+                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_force_create_on_death.tooltip"))
+                .setSaveConsumer(value -> data.ragdollForceCreateOnDeath = value)
+                .build());
+
+        category.addEntry(entryBuilder
+                .startBooleanToggle(
                         Component.translatable("gui.mmdskin.mod_settings.ragdoll_random_pose"),
                         data.ragdollRandomPoseEnabled)
                 .setDefaultValue(false)

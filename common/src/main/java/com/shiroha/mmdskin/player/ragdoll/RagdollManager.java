@@ -6,6 +6,7 @@ import com.shiroha.mmdskin.bridge.NativePortAdapters;
 import com.shiroha.mmdskin.bridge.runtime.NativeRagdollPort;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
 import com.shiroha.mmdskin.client.deathscreen.DeathCamFlightController;
+import com.shiroha.mmdskin.client.entity.EntityModelSelection;
 import com.shiroha.mmdskin.client.firstperson.FirstPersonCamera;
 import com.shiroha.mmdskin.client.animation.MmdAnimationIntent;
 import com.shiroha.mmdskin.client.draw.MmdDrawRequest;
@@ -315,9 +316,46 @@ public final class RagdollManager {
             // 复活后的新实体对象：UUID 相同，但已经不是那具尸体对应的死亡实体。
             // 必须把旧尸体从 UUID 索引里摘掉，否则渲染路由会连复活后的本体一起抑制掉
             //（玩家复活后整个人凭空消失，直到尸体被逐出为止）。
-            dropSuppressionIndex(entity.getUUID());
+            // 若该实体对象刚刚由死亡包提前登记且血量状态延迟 1 帧同步，则不误摘索引。
+            if (!corpseIdByEntity.containsKey(entity)) {
+                dropSuppressionIndex(entity.getUUID());
+            }
             return false;
         }
+        return enterRagdollInternal(entity, modelName);
+    }
+
+    /**
+     * 在客户端死亡事件 / 死亡包到达瞬间登记尸体（用于开启「死亡一定创建尸体」时覆盖立即重生与未渲染死亡帧场景）。
+     */
+    public boolean tryEnterRagdollFromDeathEvent(LivingEntity entity) {
+        if (!ConfigManager.isRagdollEnabled() || !ConfigManager.isRagdollForceCreateOnDeath()) {
+            return false;
+        }
+        if (entity == null || entity.isRemoved()) {
+            return false;
+        }
+        if (corpseIdByEntity.containsKey(entity)) {
+            return true;
+        }
+        String modelName = EntityModelSelection.resolveModelName(entity);
+        if (modelName == null || modelName.isBlank()) {
+            return false;
+        }
+        return enterRagdollInternal(entity, modelName);
+    }
+
+    /**
+     * 立即重生后新的 {@code LocalPlayer} 落地时，立刻解除同 UUID 的渲染抑制索引（尸体本身保持存在）。
+     */
+    public void onLocalPlayerRespawn(LivingEntity newPlayer) {
+        if (newPlayer == null || corpseIdByEntity.containsKey(newPlayer)) {
+            return;
+        }
+        dropSuppressionIndex(newPlayer.getUUID());
+    }
+
+    private boolean enterRagdollInternal(LivingEntity entity, String modelName) {
         if (corpseIdByEntity.containsKey(entity)) {
             return true;
         }
@@ -465,7 +503,9 @@ public final class RagdollManager {
             // 一旦进入过布娃娃，后续重载绝不能再把坐标强行拽回原实体当前坐标。
             if (!corpse.ragdollReady
                     && !corpse.hasRagdolledBefore
-                    && corpse.sourceEntity != null && !corpse.sourceEntity.isRemoved()) {
+                    && corpse.sourceEntity != null && !corpse.sourceEntity.isRemoved()
+                    && !(corpse.sourceEntity instanceof net.minecraft.client.player.LocalPlayer
+                            && minecraft.player != corpse.sourceEntity)) {
                 LivingEntity tracked = corpse.sourceEntity;
                 corpse.x = tracked.getX();
                 corpse.y = tracked.getY();

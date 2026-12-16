@@ -86,4 +86,9 @@ public interface IRagdollConfig {
     default boolean isRagdollBetaReloadPreserveEnabled() {
         return false;
     }
+
+    /** 死亡一定创建尸体：true = 在死亡事件/死亡包到达瞬间登记尸体，不依赖渲染帧捕获（默认关闭）。 */
+    default boolean isRagdollForceCreateOnDeath() {
+        return false;
+    }
 }
