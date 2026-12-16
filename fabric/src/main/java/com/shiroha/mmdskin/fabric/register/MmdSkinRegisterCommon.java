@@ -1,7 +1,5 @@
 package com.shiroha.mmdskin.fabric.register;
 
-import com.shiroha.mmdskin.distrib.ModelDistributionManifest;
-import com.shiroha.mmdskin.distrib.ModelDistributionService;
 import com.shiroha.mmdskin.fabric.network.MmdSkinPayload;
 import com.shiroha.mmdskin.fabric.stage.FabricStageSessionRegistry;
 import com.shiroha.mmdskin.player.sync.ViewpointSyncState;
@@ -23,9 +21,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Fabric 服务端网络注册
@@ -36,29 +31,6 @@ public class MmdSkinRegisterCommon {
             Identifier.fromNamespaceAndPath("mmdskin", "model_arm_block_reach");
     private static final Identifier ENTITY_REACH_MODIFIER_ID =
             Identifier.fromNamespaceAndPath("mmdskin", "model_arm_entity_reach");
-    private static final ExecutorService DISTRIB_EXECUTOR = Executors.newFixedThreadPool(2, runnable -> {
-        Thread thread = new Thread(runnable, "MMD-ModelDistributor-Worker");
-        thread.setDaemon(true);
-        return thread;
-    });
-
-    /**
-     * 推送可分发模型清单给玩家。
-     *
-     * <p>26.3 适配：1.20.1 用 {@code FriendlyByteBuf} + 通道 id 手写信封，
-     * 26.3 改成了单个 {@link MmdSkinPayload} record，二进制载荷走 {@code binaryData}。
-     */
-    public static void sendManifestTo(ServerPlayer player) {
-        if (player == null || !ModelDistributionService.isEnabled()) {
-            return;
-        }
-        byte[] payload = ModelDistributionService.buildManifestList();
-        if (payload == null || payload.length == 0) {
-            return;
-        }
-        ServerPlayNetworking.send(player,
-                MmdSkinPayload.createBinary(NetworkOpCode.DISTRIB_MANIFEST, player.getUUID(), payload));
-    }
 
     public static void Register() {
         // 26.3 的 PayloadTypeRegistry 改成了"方向 + 阶段"命名：playC2S/playS2C →
@@ -88,30 +60,6 @@ public class MmdSkinRegisterCommon {
                         ServerPlayNetworking.send(player, reply);
                     });
                 });
-                return;
-            }
-
-            // 模型分发：客户端请求某个模型（带断点续传偏移），格式 "模型名|首个未完成的文件相对路径"
-            if (opCode == NetworkOpCode.DISTRIB_REQUEST) {
-                String request = payload.stringArg();
-                if (request != null && !request.isEmpty() && ModelDistributionService.isEnabled()) {
-                    int separator = request.lastIndexOf('|');
-                    String modelName = separator > 0 ? request.substring(0, separator) : request;
-                    String firstIncompletePath = separator > 0 ? request.substring(separator + 1) : "";
-                    CompletableFuture
-                            .supplyAsync(() -> ModelDistributionService.buildManifest(modelName), DISTRIB_EXECUTOR)
-                            .thenAccept(manifest -> context.server().execute(() -> {
-                                if (manifest == null || player.hasDisconnected()) {
-                                    return;
-                                }
-                                ModelDistributionService.enqueuePreparedModel(
-                                        player, player.getUUID(), manifest, firstIncompletePath);
-                            }))
-                            .exceptionally(error -> {
-                                logger.warn("异步构建模型分发清单失败: {}", modelName, error);
-                                return null;
-                            });
-                }
                 return;
             }
 
@@ -160,12 +108,6 @@ public class MmdSkinRegisterCommon {
                 return;
             }
 
-            // 分发相关的操作码必须早退：它们是"服务器 → 某个客户端"的定向消息，
-            // 不能落到下面的广播分支被群发给所有其他玩家。
-            if (NetworkOpCode.isDistribution(opCode)) {
-                return;
-            }
-
             MmdSkinPayload corrected = new MmdSkinPayload(
                 opCode, realUUID, payload.intArg(), payload.entityId(), payload.stringArg(), payload.binaryData());
 
@@ -178,71 +120,12 @@ public class MmdSkinRegisterCommon {
             });
         });
 
-        // 玩家进服：推送可分发模型清单
-        net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents.JOIN.register(
-                (handler, sender, server) -> sendManifestTo(handler.getPlayer()));
-
         net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents.DISCONNECT.register(
                 (handler, server) -> {
                     resetPlayerViewpointAttributes(handler.getPlayer());
                     ServerModelRegistry.onPlayerLeave(handler.getPlayer().getUUID());
-                    ModelDistributionService.onPlayerLeave(handler.getPlayer().getUUID());
                     FabricStageSessionRegistry.getInstance().onPlayerDisconnect(server, handler.getPlayer());
                 });
-
-        // 服务端 tick：按房主配置的速率把排队中的模型分块推给客户端；
-        // 房主改了配置就实时把新清单推给在线玩家（不用重连）
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(
-                server -> {
-                    ModelDistributionService.tickServer();
-                    if (ModelDistributionService.pollConfigChange()) {
-                        byte[] payload = ModelDistributionService.buildManifestList();
-                        if (payload != null && payload.length > 0) {
-                            for (ServerPlayer online : PlayerLookup.all(server)) {
-                                ServerPlayNetworking.send(online,
-                                        MmdSkinPayload.createBinary(
-                                                NetworkOpCode.DISTRIB_MANIFEST, online.getUUID(), payload));
-                            }
-                        }
-                    }
-                });
-
-        ModelDistributionService.setSender(new ModelDistributionService.Sender() {
-            @Override
-            public void sendManifest(Object handle, byte[] payload) {
-                sendTo((ServerPlayer) handle, NetworkOpCode.DISTRIB_MANIFEST, payload);
-            }
-
-            @Override
-            public void sendOffer(Object handle, byte[] payload) {
-                sendTo((ServerPlayer) handle, NetworkOpCode.DISTRIB_OFFER, payload);
-            }
-
-            @Override
-            public void sendChunk(Object handle, byte[] payload) {
-                sendTo((ServerPlayer) handle, NetworkOpCode.DISTRIB_CHUNK, payload);
-            }
-
-            @Override
-            public void sendComplete(Object handle, String modelName) {
-                ServerPlayer player = (ServerPlayer) handle;
-                if (player == null) {
-                    return;
-                }
-                ServerPlayNetworking.send(player,
-                        MmdSkinPayload.createString(
-                                NetworkOpCode.DISTRIB_COMPLETE, player.getUUID(), modelName == null ? "" : modelName));
-            }
-
-            private void sendTo(ServerPlayer player, int opCode, byte[] payload) {
-                if (player == null) {
-                    return;
-                }
-                ServerPlayNetworking.send(player,
-                        MmdSkinPayload.createBinary(
-                                opCode, player.getUUID(), payload == null ? new byte[0] : payload));
-            }
-        });
     }
 
     private static void applyPlayerViewpointSync(ServerPlayer player, ViewpointSyncState.SyncSpec spec) {

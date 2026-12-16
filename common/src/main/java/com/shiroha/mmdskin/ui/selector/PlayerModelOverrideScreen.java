@@ -4,7 +4,6 @@ package com.shiroha.mmdskin.ui.selector;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.shiroha.mmdskin.asset.catalog.ModelInfo;
 import com.shiroha.mmdskin.client.MmdClientRenderRuntime;
-import com.shiroha.mmdskin.distrib.ModelDistributionClient;
 import com.shiroha.mmdskin.player.model.PlayerModelResolver;
 import com.shiroha.mmdskin.player.runtime.MmdSkinRendererPlayerHelper;
 import com.shiroha.mmdskin.player.sync.PlayerModelOverride;

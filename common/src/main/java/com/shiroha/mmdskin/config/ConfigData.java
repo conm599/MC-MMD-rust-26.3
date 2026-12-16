@@ -27,11 +27,6 @@ public class ConfigData {
     public boolean lightingEnabled = true;
     public boolean gpuSkinningEnabled = true;
     public int modelPoolMaxCount = 20;
-    /** 自动下载附近玩家正在使用的模型（仅限房主授权分发的模型）。 */
-    public boolean autoDownloadNearbyModels = false;
-
-    /** 自动下载的半径（格）。 */
-    public int autoDownloadRadius = 48;
 
     public boolean performanceProfilingEnabled = false;
     public int performanceLogIntervalSeconds = 5;
@@ -116,6 +111,8 @@ public class ConfigData {
     public boolean ragdollWorldInteractionEnabled = false;
     /** 布娃娃世界物理交互性能档位：LOW（低）/ MEDIUM（中，默认）/ HIGH（高）。 */
     public String ragdollWorldInteractionTier = "MEDIUM";
+    /** 测试版重载方式（默认关闭）：开启时沿用旧版在重载后保留并重建现存布娃娃；关闭时直接无差别清除布娃娃。 */
+    public boolean ragdollBetaReloadPreserve = false;
 
     public int textureCacheBudgetMB = 256;
     public boolean debugHudEnabled = false;
@@ -302,16 +299,6 @@ public class ConfigData {
             root.addProperty("modelLoadMaxDistance", 64.0);
             changed = true;
         }
-        if (!root.has("autoDownloadNearbyModels")) {
-            // 1.20.1 的「模型自动下载」配置项在 26.3 落地。旧配置补默认值：
-            // 默认关闭（与 1.20.1 一致），只是让这两个键在配置文件里看得见、可调。
-            root.addProperty("autoDownloadNearbyModels", false);
-            changed = true;
-        }
-        if (!root.has("autoDownloadRadius")) {
-            root.addProperty("autoDownloadRadius", 48);
-            changed = true;
-        }
         if (!root.has("modelHeightArmReachEnabled")) {
             root.addProperty("modelHeightArmReachEnabled", false);
             changed = true;
@@ -326,6 +313,8 @@ public class ConfigData {
             root.addProperty("ragdollPhysicsKeepSeconds", 5);
             changed = true;
         }
+        changed |= root.remove("autoDownloadNearbyModels") != null;
+        changed |= root.remove("autoDownloadRadius") != null;
         changed |= root.remove("gpuMorphEnabled") != null;
         changed |= root.remove("maxBones") != null;
         root.addProperty("schemaVersion", CURRENT_SCHEMA_VERSION);

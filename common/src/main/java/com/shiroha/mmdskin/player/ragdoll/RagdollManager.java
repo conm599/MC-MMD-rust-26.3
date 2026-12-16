@@ -223,6 +223,7 @@ public final class RagdollManager {
         long lastCacheTouchMs;
         boolean renderReady;
         boolean ragdollReady;
+        boolean hasRagdolledBefore;
         boolean deathAnimStarted;
         // ===== 死亡实体跟踪（登记即开始，直到启物理交接） =====
         /** 上一 tick 的实体位置（计算交接速度用）。 */
@@ -444,14 +445,26 @@ public final class RagdollManager {
                 continue;
             }
 
-            // 模型就绪检测（异步加载完成 → 接管渲染并播死亡动画）
-            if (corpse.model == null || now - corpse.lastCacheTouchMs > CACHE_TOUCH_INTERVAL_MS) {
+            // 模型就绪检测（异步加载完成 → 接管渲染并播死亡动画）；
+            // 若模型实例已被外部销毁且未开启测试版重载保留，则立刻无差别清除尸体记录。
+            if (corpse.lease != null
+                    && (corpse.model == null || corpse.model.handle() == 0L)
+                    && !ConfigManager.isRagdollBetaReloadPreserveEnabled()) {
+                releaseCorpse(corpse);
+                it.remove();
+                continue;
+            }
+            if (corpse.model == null
+                    || (corpse.lease != null && corpse.model.handle() == 0L)
+                    || now - corpse.lastCacheTouchMs > CACHE_TOUCH_INTERVAL_MS) {
                 corpse.lastCacheTouchMs = now;
                 touchCache(corpse);
             }
 
-            // 登记即跟踪死亡实体（击退/下落还在飞）：尸体模型出现的位置、启物理的交接速度都来自这里
+            // 登记即跟踪死亡实体（击退/下落还在飞）：尸体模型出现的位置、启物理的交接速度都来自这里；
+            // 一旦进入过布娃娃，后续重载绝不能再把坐标强行拽回原实体当前坐标。
             if (!corpse.ragdollReady
+                    && !corpse.hasRagdolledBefore
                     && corpse.sourceEntity != null && !corpse.sourceEntity.isRemoved()) {
                 LivingEntity tracked = corpse.sourceEntity;
                 corpse.x = tracked.getX();
@@ -676,9 +689,19 @@ public final class RagdollManager {
                     corpse.permanentFrozen = false;
                     corpse.hasPrevWorldPartPos = false;
                     if (wasRagdollReady) {
-                        corpse.x = corpse.centerX;
-                        corpse.y = corpse.groundWorldY;
-                        corpse.z = corpse.centerZ;
+                        double driftX = corpse.centerX - corpse.x;
+                        double driftZ = corpse.centerZ - corpse.z;
+                        if (Double.isFinite(driftX) && Double.isFinite(driftZ)
+                                && (driftX * driftX + driftZ * driftZ) > 1.25D * 1.25D) {
+                            corpse.x = corpse.centerX;
+                            corpse.z = corpse.centerZ;
+                        }
+                        if (Double.isFinite(corpse.groundWorldY)) {
+                            corpse.y = corpse.groundWorldY;
+                        }
+                        corpse.centerX = corpse.x;
+                        corpse.centerY = corpse.y;
+                        corpse.centerZ = corpse.z;
                         corpse.pendingParams[0] = 0.0F;
                         corpse.pendingParams[1] = 0.0F;
                         corpse.pendingParams[2] = 0.0F;
@@ -816,6 +839,7 @@ public final class RagdollManager {
             return false;
         }
         corpse.ragdollReady = true;
+        corpse.hasRagdolledBefore = true;
         corpse.ragdollReadyMs = System.currentTimeMillis();
         LOGGER.info("[Ragdoll] 布娃娃启用: id={} 交接速度=({}, {}, {}) m/s",
                 corpse.id, params[1], params[2], params[3]);
@@ -1361,6 +1385,15 @@ public final class RagdollManager {
     // ========================================================================
     // 生命周期
     // ========================================================================
+
+    /** 全局模型池重载时：未启用测试版重载保留则立即无差别清除所有现存布娃娃。 */
+    public void onModelsReloaded() {
+        if (!ConfigManager.isRagdollBetaReloadPreserveEnabled()
+                && (!corpses.isEmpty() || hasWorldAnchor)) {
+            LOGGER.info("[Ragdoll] 模型重载且未开启测试版重载保留，无差别清除现有尸体 {} 具", corpses.size());
+            clearAll();
+        }
+    }
 
     /** 断线 / 换世界清理。 */
     public void clearAll() {
