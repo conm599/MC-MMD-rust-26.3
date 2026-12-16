@@ -8,12 +8,12 @@
 
 ### 物理引擎
 
-#### Rapier 物理引擎
-- **仓库**: https://github.com/dimforge/rapier
-- **作者**: Sébastien Crozet (Dimforge)
-- **许可证**: Apache-2.0
-- **说明**: 用于游戏、动画和机器人的 2D/3D 物理引擎
-- **用途**: 作为物理模拟后端，替代原 C++ 实现中的 Bullet3
+#### Bullet3 物理引擎
+- **仓库**: https://github.com/bulletphysics/bullet3
+- **作者**: Erwin Coumans 及贡献者
+- **许可证**: zlib
+- **说明**: 开源 3D 刚体碰撞检测与约束求解物理引擎（通过 C++ FFI 封装集成在 `rust_engine/deps/bullet3`）
+- **用途**: 作为 `rust_engine` 的核心物理后端，驱动头发/衣物/配饰 6DOF 弹簧物理模拟与死亡布娃娃物理世界
 
 ### 数学库
 
@@ -23,13 +23,6 @@
 - **许可证**: MIT 或 Apache-2.0
 - **说明**: 简洁高效的 3D 数学库
 - **用途**: 主要数学库，用于向量、矩阵和四元数计算
-
-#### nalgebra
-- **仓库**: https://github.com/dimforge/nalgebra
-- **作者**: Sébastien Crozet (Dimforge)
-- **许可证**: Apache-2.0
-- **说明**: Rust 线性代数库
-- **用途**: Rapier 物理计算依赖
 
 ### MMD 格式解析
 
@@ -93,7 +86,7 @@
 - **仓库**: https://github.com/dimforge/nphysics
 - **作者**: Sébastien Crozet (Dimforge)
 - **许可证**: Apache-2.0
-- **说明**: 2D/3D 实时物理引擎（已被 Rapier 取代）
+- **说明**: 2D/3D 实时物理引擎（历史设计参考）
 - **参考内容**:
   - 骨骼层次管理设计（`Multibody` / `MultibodyLink` 模式）
   - 变换传播算法
@@ -107,6 +100,18 @@
 - **参考内容**:
   - 动画系统架构
   - 贝塞尔曲线插值
+
+---
+
+## 历史鸣谢
+
+以下项目曾在早期 Rust 物理后端迁移与原型验证阶段使用过，现已全面切换回 `Bullet3` + `glam`，当前代码库与编译依赖中不再包含以下库：
+
+### Rapier 与 nalgebra（早期物理后端，已弃用移除）
+- **仓库**: https://github.com/dimforge/rapier / https://github.com/dimforge/nalgebra
+- **作者**: Sébastien Crozet (Dimforge)
+- **许可证**: Apache-2.0
+- **历史用途**: 早期 Rust 物理模拟与线性代数后端实验（含配套的 `parry3d` / `simba`）
 
 ---
 

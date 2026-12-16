@@ -295,6 +295,8 @@
   "gui.mmdskin.mod_settings.category.ragdoll": "ラグドールシステム",
   "gui.mmdskin.mod_settings.ragdoll_enabled": "ラグドールシステムを有効化",
   "gui.mmdskin.mod_settings.ragdoll_enabled.tooltip": "死亡時に独立したMMD死体モデルを生成し、物理ラグドールが制御します（MMD描画モデルが必要）",
+  "gui.mmdskin.mod_settings.ragdoll_force_create_on_death": "死亡時に必ず死体を生成",
+  "gui.mmdskin.mod_settings.ragdoll_force_create_on_death.tooltip": "有効にすると描画フレームでの捕捉を待たず、死亡イベントや死亡パケット受信時に即座に死体を生成します（デフォルトオフ）。即時リスポーン時にラグドールが生成されない問題を解消します",
   "gui.mmdskin.mod_settings.ragdoll_world_interaction": "ラグドールワールド物理 §c[高負荷・要注意]§r",
   "gui.mmdskin.mod_settings.ragdoll_world_interaction.tooltip": "§c[パフォーマンス負荷が極めて高いため注意して有効化してください]§r 死体を共有物理ワールドに配置し、死体同士の積み重なり、水流による押し流し、爆発の吹き飛ばし、プレイヤー・Mobによる押し出し（未リスポーンの死体を含む）を有効化します（デフォルトオフ）",
   "gui.mmdskin.mod_settings.ragdoll_world_interaction_tier": "ワールド物理インタラクション品質",
