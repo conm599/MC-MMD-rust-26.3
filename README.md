@@ -11,7 +11,7 @@
 > 两个版本互不影响，按自己玩的 MC 版本下对应的包。
 
 
-面向 Minecraft **26.3** 的 MMD（MikuMikuDance）模型、动画和物理模组。
+面向 Minecraft 的 MMD（MikuMikuDance）模型、动画和物理模组。
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
