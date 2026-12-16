@@ -309,6 +309,10 @@ public final class ConfigManager {
         return provider != null && provider.isRagdollBetaReloadPreserveEnabled();
     }
 
+    public static boolean isRagdollForceCreateOnDeath() {
+        return provider != null && provider.isRagdollForceCreateOnDeath();
+    }
+
     public interface IConfigProvider extends IRenderConfig, IToonConfig, IPhysicsConfig, IVRConfig, IRagdollConfig {
         String getMobModelReplacement(String entityTypeId);
     }

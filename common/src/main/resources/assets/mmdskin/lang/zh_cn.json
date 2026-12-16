@@ -308,6 +308,8 @@
   "gui.mmdskin.mod_settings.category.ragdoll": "布娃娃系统",
   "gui.mmdskin.mod_settings.ragdoll_enabled": "启用布娃娃系统",
   "gui.mmdskin.mod_settings.ragdoll_enabled.tooltip": "实体死亡时生成独立的 MMD 尸体模型，由物理布娃娃接管（需要模型已有 MMD 渲染）",
+  "gui.mmdskin.mod_settings.ragdoll_force_create_on_death": "死亡一定创建尸体",
+  "gui.mmdskin.mod_settings.ragdoll_force_create_on_death.tooltip": "开启后在客户端收到死亡事件或死亡数据包时立即创建尸体，不依赖渲染帧捕获（默认关闭）。可解决开启“立即重生”或未渲染到死亡动作时漏生成布娃娃的问题",
   "gui.mmdskin.mod_settings.ragdoll_random_pose": "随机倒地姿态",
   "gui.mmdskin.mod_settings.ragdoll_random_pose.tooltip": "每次死亡启物理时施加自然的随机倾倒方向与肢体角速度微扰，避免每次倒地姿势雷同（默认关闭）",
   "gui.mmdskin.mod_settings.ragdoll_auto_freeze_lod": "布娃娃静止冻结与动画 LOD",
