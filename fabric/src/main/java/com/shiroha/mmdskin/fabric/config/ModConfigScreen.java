@@ -522,43 +522,6 @@ public final class ModConfigScreen {
         }
     }
 
-    /**
-     * 模型分发分类：自动下载开关与扫描半径。
-     *
-     * <p>1.20.1 的"模型自动下载"在 26.3 落地为普通配置项（控件与文案照抄 1.20.1）。
-     */
-    private static void buildDistributionCategory(ConfigBuilder builder, ConfigEntryBuilder entryBuilder, ConfigData data) {
-        ConfigCategory category = builder.getOrCreateCategory(
-                Component.translatable("gui.mmdskin.mod_settings.category.distribution"));
-
-        category.addEntry(entryBuilder
-                .startBooleanToggle(
-                        Component.translatable("gui.mmdskin.mod_settings.auto_download_nearby"),
-                        data.autoDownloadNearbyModels)
-                .setDefaultValue(false)
-                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.auto_download_nearby.tooltip"))
-                .setSaveConsumer(value -> data.autoDownloadNearbyModels = value)
-                .build());
-
-        category.addEntry(entryBuilder
-                .startIntSlider(
-                        Component.translatable("gui.mmdskin.mod_settings.auto_download_radius"),
-                        data.autoDownloadRadius, 16, 128)
-                .setDefaultValue(48)
-                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.auto_download_radius.tooltip"))
-                .setSaveConsumer(value -> data.autoDownloadRadius = value)
-                .build());
-    }
-
-    /**
-     * 布娃娃分类：开关、尸体保留策略与物理参数。
-     *
-     * <p>1.20.1 就有这一页，26.3 移植时整页漏掉了 —— 配置项本身（ConfigData 里
-     * ragdollEnabled / corpseKeepMode / corpseKeepRadius / corpseKeepSeconds /
-     * maxCorpses / ragdollPhysicsKeepSeconds / ragdollJointStrength /
-     * hideDeathPoof / hijackDeathScreen / ragdollDeathAnimSeconds）一直都在，
-     * 但用户在界面里改不到。控件与文案照抄 1.20.1。
-     */
     private static void buildRagdollCategory(ConfigBuilder builder, ConfigEntryBuilder entryBuilder, ConfigData data) {
         ConfigCategory category = builder.getOrCreateCategory(
                 Component.translatable("gui.mmdskin.mod_settings.category.ragdoll"));
@@ -611,6 +574,15 @@ public final class ModConfigScreen {
                 .setRequirement(Requirement.isTrue(worldInteractionEntry))
                 .setSaveConsumer(value -> data.ragdollWorldInteractionTier =
                         WORLD_INTERACTION_TIER_VALUES[Math.max(0, Math.min(2, value.intValue()))])
+                .build());
+
+        category.addEntry(entryBuilder
+                .startBooleanToggle(
+                        Component.translatable("gui.mmdskin.mod_settings.ragdoll_beta_reload_preserve"),
+                        data.ragdollBetaReloadPreserve)
+                .setDefaultValue(false)
+                .setTooltip(Component.translatable("gui.mmdskin.mod_settings.ragdoll_beta_reload_preserve.tooltip"))
+                .setSaveConsumer(value -> data.ragdollBetaReloadPreserve = value)
                 .build());
 
         // 这项 Cloth Config 版本没有下拉控件：保留模式用 int 滑条 0-2 映射三种模式
@@ -749,10 +721,6 @@ public final class ModConfigScreen {
         cleanupInvalidMobReplacements(data);
         MmdSkinConfig.save();
         applyPhysicsConfig(data);
-        NativePortAdapters.ragdoll().configureSharedWorld(
-                data.ragdollWorldInteractionEnabled,
-                worldInteractionTierIndex(data.ragdollWorldInteractionTier),
-                -64.0f);
         MmdClientRenderRuntime.currentIfInstalled().ifPresent(MmdClientRenderRuntime::reloadAllModels);
         if (rapidDeathCount > 0) {
             RapidDeathTestController.getInstance().start(rapidDeathCount);

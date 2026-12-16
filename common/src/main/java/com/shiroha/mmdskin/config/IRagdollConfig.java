@@ -81,4 +81,9 @@ public interface IRagdollConfig {
     default String getRagdollWorldInteractionTier() {
         return "MEDIUM";
     }
+
+    /** 测试版重载方式：true = 重载时保留尸体记录并重建（旧版逻辑）；false = 无差别清除（默认）。 */
+    default boolean isRagdollBetaReloadPreserveEnabled() {
+        return false;
+    }
 }

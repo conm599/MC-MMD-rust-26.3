@@ -47,6 +47,15 @@ public final class RagdollRenderEntrypoint {
         }
     }
 
+    /** 全局模型重载通知：按配置决定清除现存布娃娃或交由旧版重置逻辑处理。 */
+    public static void onModelsReloaded() {
+        try {
+            RagdollManager.getInstance().onModelsReloaded();
+        } catch (Throwable error) {
+            report("尸体模型重载处理异常", error);
+        }
+    }
+
     private static void report(String message, Throwable error) {
         if (failureCount < MAX_FAILURE_LOGS) {
             failureCount++;

@@ -36,6 +36,7 @@ class RagdollWorldInteractionTest {
     void defaultsMatchSafeDisabledAndMediumTier() {
         ConfigData data = new ConfigData();
         assertFalse(data.ragdollWorldInteractionEnabled);
+        assertFalse(data.ragdollBetaReloadPreserve);
         assertEquals("MEDIUM", data.ragdollWorldInteractionTier);
 
         assertEquals("MEDIUM", ConfigData.normalizeRagdollWorldInteractionTier("unknown"));

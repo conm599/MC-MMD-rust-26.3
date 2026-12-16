@@ -189,6 +189,7 @@ public final class MmdClientRenderRuntime implements AutoCloseable {
         frameQueue.clear();
         firstPerson.reset();
         scenes.releaseLease();
+        RagdollRenderEntrypoint.onModelsReloaded();
         models.invalidateAll();
     }
 
