@@ -92,6 +92,7 @@ pub struct MMDPhysics {
     prev_dynamic_transforms: Vec<Option<Mat4>>,
     last_world_speed_sq: f32,
     last_max_kin_delta_sq: f32,
+    last_step_dt: f32,
     last_max_dyn_lin_sq: f32,
     last_max_dyn_ang_sq: f32,
     last_collision_pushed: bool,
@@ -164,6 +165,7 @@ impl MMDPhysics {
             prev_dynamic_transforms: Vec::new(),
             last_world_speed_sq: 0.0,
             last_max_kin_delta_sq: 0.0,
+            last_step_dt: 1.0 / 60.0,
             last_max_dyn_lin_sq: 0.0,
             last_max_dyn_ang_sq: 0.0,
             last_collision_pushed: false,
@@ -436,13 +438,14 @@ impl MMDPhysics {
         self.prev_model_position = Some(curr_pos);
         self.last_world_speed_sq = model_velocity.length_squared();
 
-        // 第一步：同步运动学刚体位置并追踪运动学位移幅度
-        let max_kin_delta_sq = self.sync_bodies_tracking_delta(bone_transforms);
-        self.last_max_kin_delta_sq = max_kin_delta_sq;
+        // 第一步：同步运动学刚体位置并按 60Hz 等效步长追踪运动学位移幅度
+        let raw_kin_delta_sq = self.sync_bodies_tracking_delta(bone_transforms);
+        self.last_step_dt = dt;
+        self.last_max_kin_delta_sq = normalize_kin_delta_sq_to_60hz(raw_kin_delta_sq, dt);
 
         if !config.idle_stabilize_enabled
             || self.last_world_speed_sq >= 0.002
-            || max_kin_delta_sq >= 0.000025
+            || self.last_max_kin_delta_sq >= 0.000025
         {
             self.idle_settled_seconds = 0.0;
         }
@@ -649,6 +652,7 @@ impl MMDPhysics {
         }
 
         let dt = delta_time.clamp(0.001, 0.1);
+        self.last_step_dt = dt;
         let fixed_dt = 1.0 / self.fps.max(1.0);
         self.world
             .step(dt, self.max_substep_count.max(1), fixed_dt);
@@ -676,6 +680,7 @@ impl MMDPhysics {
         }
 
         let dt = delta_time.clamp(0.001, 0.1);
+        self.last_step_dt = dt;
         let safe_fps = if config.physics_fps.is_finite() {
             config.physics_fps.clamp(15.0, 240.0)
         } else {
@@ -697,8 +702,7 @@ impl MMDPhysics {
         }
         self.sync_collision_filter_if_needed(config);
 
-        let max_step_dt = 1.0 / safe_fps;
-        let substeps = ((dt / max_step_dt).ceil() as i32).clamp(1, safe_max_substeps);
+        let substeps = compute_substeps_with_hysteresis(dt, safe_fps, safe_max_substeps);
         let sub_dt = dt / (substeps as f32);
         let effective_fps = (1.0 / sub_dt).clamp(15.0, 240.0);
 
@@ -707,7 +711,10 @@ impl MMDPhysics {
         let solver_changed = config.soft_solver_enabled != self.last_soft_solver_enabled;
         let baseline_changed =
             (config.spring_baseline_offset - self.last_spring_baseline_offset).abs() > 0.1;
-        if solver_changed || baseline_changed || (effective_fps - self.last_effective_fps).abs() > 0.5
+        let fps_drift_threshold = (self.last_effective_fps * 0.08).max(2.0);
+        if solver_changed
+            || baseline_changed
+            || (effective_fps - self.last_effective_fps).abs() > fps_drift_threshold
         {
             self.last_effective_fps = effective_fps;
             self.last_spring_baseline_offset = config.spring_baseline_offset;
@@ -755,12 +762,12 @@ impl MMDPhysics {
             Vec3::ZERO
         };
 
-        let max_kin_delta_sq = self.measure_kinematic_delta(bone_transforms);
-        self.last_max_kin_delta_sq = max_kin_delta_sq;
+        let raw_kin_delta_sq = self.measure_kinematic_delta(bone_transforms);
+        self.last_max_kin_delta_sq = normalize_kin_delta_sq_to_60hz(raw_kin_delta_sq, dt);
 
         if !config.idle_stabilize_enabled
             || self.last_world_speed_sq >= 0.002
-            || max_kin_delta_sq >= 0.000025
+            || self.last_max_kin_delta_sq >= 0.000025
         {
             self.idle_settled_seconds = 0.0;
         }
@@ -1017,6 +1024,7 @@ impl MMDPhysics {
         self.prev_bone_transforms.clear();
         self.last_world_speed_sq = 0.0;
         self.last_max_kin_delta_sq = 0.0;
+        self.last_step_dt = 1.0 / 60.0;
         self.last_max_dyn_lin_sq = 0.0;
         self.last_max_dyn_ang_sq = 0.0;
         self.last_collision_pushed = false;
@@ -1100,7 +1108,10 @@ impl MMDPhysics {
                 if let Some(prev_mat) = self.prev_dynamic_transforms.get(rb_idx).and_then(|opt| *opt) {
                     let lin_sq = body.get_linear_velocity().length_squared();
                     let ang_sq = body.get_angular_velocity().length_squared();
-                    if lin_sq < 0.16 && ang_sq < 0.12 && is_micro_delta(&prev_mat, &rb_matrix) {
+                    if lin_sq < 0.04
+                        && ang_sq < 0.03
+                        && is_micro_delta(&prev_mat, &rb_matrix, self.last_step_dt)
+                    {
                         rb_matrix = prev_mat;
                     }
                 }
@@ -1466,7 +1477,8 @@ impl MMDPhysics {
                         }
                         let ang = body.get_angular_velocity();
                         if ang.is_finite() {
-                            body.set_angular_velocity(ang.x * 0.35, ang.y * 0.35, ang.z * 0.35);
+                            let ang_damp = 0.35_f32.powf((self.last_step_dt * 60.0).clamp(0.25, 2.0));
+                            body.set_angular_velocity(ang.x * ang_damp, ang.y * ang_damp, ang.z * ang_damp);
                         }
                     }
                 }
@@ -1884,14 +1896,16 @@ impl MMDPhysics {
             60.0
         };
         let low_fps_ratio = (60.0 / clamped_fps).max(1.0);
+        let high_fps_cfm_scale = (60.0 / clamped_fps).min(1.0);
         if soft_solver {
             let iters = ((24.0 * low_fps_ratio.powf(0.5)).round() as i32).max(24);
-            world.set_solver_params(iters, 0.0005, 0.15);
+            world.set_solver_params(iters, 0.0005 * high_fps_cfm_scale, 0.15);
             iters
         } else {
-            // 低物理帧率下按步长比补偿迭代次数；默认 16 次迭代搭配轻量 CFM 防止闭合裙环过约束卡死
+            // 低物理帧率下按步长比补偿迭代次数；默认 16 次迭代搭配轻量 CFM 防止闭合裙环过约束卡死，
+            // 高帧率下按 60/fps 同比收缩 CFM，避免 Bullet cfm *= invTimeStep 造成 120/240Hz 软化震荡
             let iters = ((16.0 * low_fps_ratio.powf(1.25)).round() as i32).max(16);
-            world.set_solver_params(iters, 0.0002, 0.18);
+            world.set_solver_params(iters, 0.0002 * high_fps_cfm_scale, 0.18);
             iters
         }
     }
@@ -2045,15 +2059,31 @@ fn resolve_hierarchical_bone_origin(
 }
 
 #[inline]
-fn is_micro_delta(a: &Mat4, b: &Mat4) -> bool {
+fn compute_substeps_with_hysteresis(dt: f32, safe_fps: f32, max_substeps: i32) -> i32 {
+    let ratio = dt * safe_fps;
+    ((ratio - 0.15).ceil() as i32).clamp(1, max_substeps.max(1))
+}
+
+#[inline]
+fn normalize_kin_delta_sq_to_60hz(raw_delta_sq: f32, dt: f32) -> f32 {
+    let dt_scale = (dt * 60.0).clamp(0.25, 4.0);
+    raw_delta_sq / (dt_scale * dt_scale)
+}
+
+#[inline]
+fn is_micro_delta(a: &Mat4, b: &Mat4, dt: f32) -> bool {
+    let scale = (dt * 60.0).clamp(0.25, 2.0);
+    let max_pos = 0.003 * scale;
     let pos_diff_sq = (a.w_axis.truncate() - b.w_axis.truncate()).length_squared();
-    if pos_diff_sq > 0.003 * 0.003 {
+    if pos_diff_sq > max_pos * max_pos {
         return false;
     }
     let qa = Quat::from_mat4(a);
     let qb = Quat::from_mat4(b);
     let dot = qa.dot(qb).abs().clamp(0.0, 1.0);
-    dot > 0.999985 // ~0.0055 rad (~0.31 deg)
+    let max_angle = 0.0055 * scale;
+    let min_dot = 1.0 - 0.5 * max_angle * max_angle;
+    dot > min_dot
 }
 
 fn is_head_or_hair_name(name: &str) -> bool {
@@ -2199,9 +2229,34 @@ mod tests {
             Quat::from_rotation_x(0.002),
             Vec3::new(0.001, 0.0, 0.0),
         );
+        let gentle_120hz = Mat4::from_rotation_translation(
+            Quat::from_rotation_x(0.0035),
+            Vec3::new(0.002, 0.0, 0.0),
+        );
         let swing = Mat4::from_rotation_x(0.15);
-        assert!(is_micro_delta(&a, &tiny));
-        assert!(!is_micro_delta(&a, &swing));
+        assert!(is_micro_delta(&a, &tiny, 1.0 / 60.0));
+        assert!(!is_micro_delta(&a, &swing, 1.0 / 60.0));
+        // 120 FPS 下按时间缩窄容差，正常的缓速回落摆动不会被渲染帧死锁住
+        assert!(!is_micro_delta(&a, &gentle_120hz, 1.0 / 120.0));
+    }
+
+    #[test]
+    fn high_fps_120_substeps_hysteresis_and_kin_normalization() {
+        // 120 FPS 伴随 ±10% 帧时间波动时，不应触发 substeps=2 翻倍跳到 240 Hz
+        assert_eq!(compute_substeps_with_hysteresis(1.0 / 120.0, 120.0, 5), 1);
+        assert_eq!(compute_substeps_with_hysteresis(0.0091, 120.0, 5), 1);
+        // 60 FPS 渲染配合 120 FPS 物理应稳稳分拆为 2 子步
+        assert_eq!(compute_substeps_with_hysteresis(1.0 / 60.0, 120.0, 5), 2);
+        // 同一移动速度在 60 FPS 与 120 FPS 下的归一化位移平方一致
+        let speed = 1.0_f32;
+        let d60 = (speed / 60.0) * (speed / 60.0);
+        let d120 = (speed / 120.0) * (speed / 120.0);
+        assert!(
+            (normalize_kin_delta_sq_to_60hz(d60, 1.0 / 60.0)
+                - normalize_kin_delta_sq_to_60hz(d120, 1.0 / 120.0))
+                .abs()
+                < 1e-6
+        );
     }
 
     static TEST_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2799,6 +2854,50 @@ mod tests {
         assert!(
             max_ang_sq < 1.0,
             "闭合裙环停步后不应残留高频打转死锁，实测 max_ang_sq={max_ang_sq}"
+        );
+
+        // 额外验证 120-120 FPS 伴随常见渲染帧时间微小波动时，裙环停步后稳定收敛且不残留高频微抖
+        cfg.physics_fps = 120.0;
+        crate::physics::config::set_config(cfg.clone());
+        let mut ph120 = MMDPhysics::new().expect("create 120Hz ring physics");
+        ph120.build_physics(&rbs, &joints, &bt);
+        ph120.initialize(&bt);
+        for f in 0..180 {
+            let dt = if f % 2 == 0 { 0.0085 } else { 0.0081 };
+            ph120.step_physics_with_bones(&bt, &bm, dt, Mat4::IDENTITY, &cfg);
+        }
+        let mut prev_positions: Vec<Vec3> = (1..=8)
+            .map(|i| {
+                ph120.rigid_bodies[i]
+                    .bullet_body
+                    .as_ref()
+                    .unwrap()
+                    .get_transform()
+                    .w_axis
+                    .truncate()
+            })
+            .collect();
+        let mut max_frame_jitter = 0.0_f32;
+        for f in 0..60 {
+            let dt = if f % 2 == 0 { 0.0086 } else { 0.0080 };
+            ph120.step_physics_with_bones(&bt, &bm, dt, Mat4::IDENTITY, &cfg);
+            let mut out120 = bt.clone();
+            let _ = ph120.get_dynamic_bone_transforms(&mut out120, &bm, &cfg);
+            for (k, i) in (1..=8).enumerate() {
+                let p = ph120.rigid_bodies[i]
+                    .bullet_body
+                    .as_ref()
+                    .unwrap()
+                    .get_transform()
+                    .w_axis
+                    .truncate();
+                max_frame_jitter = max_frame_jitter.max(p.distance(prev_positions[k]));
+                prev_positions[k] = p;
+            }
+        }
+        assert!(
+            max_frame_jitter < 0.005,
+            "120 FPS 下静止后裙摆帧间位移抖动应收敛到极小值，实测={max_frame_jitter}"
         );
 
         crate::physics::config::set_config(saved_cfg);

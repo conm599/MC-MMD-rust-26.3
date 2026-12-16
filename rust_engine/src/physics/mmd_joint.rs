@@ -183,6 +183,7 @@ impl MmdJointData {
         };
         let locked_erp = compute_locked_stop_erp(effective_fps);
         let normalized_erp = compute_normalized_stop_erp(effective_fps, baseline_offset);
+        let normalized_stop_cfm = compute_normalized_stop_cfm(soft_solver, effective_fps);
         let normalized_damping = compute_normalized_step_damping(
             soft_solver,
             effective_fps,
@@ -191,8 +192,10 @@ impl MmdJointData {
         );
         // 线性轴 (0..2) 负责把裙摆/衣袖锚点牢牢挂在身体上，必须保持高刚性而不受蓬松度偏移软化；
         // 仅可摆动角度轴 (3..5) 跟随蓬松度基准偏移缩放，被作者静态锁死 (min == max) 的结构轴同样保持锁紧。
+        // STOP_CFM 按 60Hz 以上步长同比缩放，抵消 Bullet 内部 cfm *= invTimeStep 导致的 120/240Hz 软化抖动。
         for axis in 0..3 {
             c.set_param(BT_CONSTRAINT_STOP_ERP, locked_erp, axis);
+            c.set_param(BT_CONSTRAINT_STOP_CFM, normalized_stop_cfm, axis);
             c.set_damping(axis, normalized_damping);
         }
         for rot_idx in 0..3 {
@@ -203,6 +206,7 @@ impl MmdJointData {
                 normalized_erp
             };
             c.set_param(BT_CONSTRAINT_STOP_ERP, erp, axis);
+            c.set_param(BT_CONSTRAINT_STOP_CFM, normalized_stop_cfm, axis);
             c.set_damping(axis, normalized_damping);
         }
     }
@@ -210,7 +214,14 @@ impl MmdJointData {
 
 pub(crate) fn compute_locked_stop_erp(effective_fps: f32) -> f32 {
     let safe_fps = effective_fps.clamp(15.0, 240.0);
-    (0.50_f32 * 60.0_f32 / safe_fps).clamp(0.20, 0.95)
+    (0.50_f32 * 60.0_f32 / safe_fps).clamp(0.12, 0.95)
+}
+
+pub(crate) fn compute_normalized_stop_cfm(soft_solver: bool, effective_fps: f32) -> f32 {
+    let base_cfm = if soft_solver { 0.005_f32 } else { 0.003_f32 };
+    let safe_fps = effective_fps.clamp(15.0, 240.0);
+    let high_fps_scale = (60.0_f32 / safe_fps).min(1.0);
+    (base_cfm * high_fps_scale).clamp(0.0005, 0.01)
 }
 
 pub(crate) fn compute_normalized_stop_erp(effective_fps: f32, baseline_offset: f32) -> f32 {
@@ -244,7 +255,8 @@ pub(crate) fn compute_normalized_step_damping(
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_locked_stop_erp, compute_normalized_step_damping, compute_normalized_stop_erp,
+        compute_locked_stop_erp, compute_normalized_step_damping, compute_normalized_stop_cfm,
+        compute_normalized_stop_erp,
     };
 
     #[test]
@@ -271,11 +283,20 @@ mod tests {
         assert!(compute_normalized_stop_erp(60.0, -45.0) < compute_normalized_stop_erp(60.0, 0.0));
         assert!(compute_normalized_stop_erp(60.0, 60.0) > compute_normalized_stop_erp(60.0, 0.0));
 
-        // 线性锚点与静态锁死轴不随蓬松度偏移软化，并在各帧率下保持稳固刚性（30 FPS 触及 0.95 安全上限）
+        // 线性锚点与静态锁死轴不随蓬松度偏移软化，并在 60 / 120 / 240 FPS 下保持恒定等效刚性
         assert!((compute_locked_stop_erp(30.0) - 0.95).abs() < 1e-4);
         let lock_60 = 60.0 * compute_locked_stop_erp(60.0);
         let lock_120 = 120.0 * compute_locked_stop_erp(120.0);
+        let lock_240 = 240.0 * compute_locked_stop_erp(240.0);
         assert!((lock_60 - 30.0).abs() < 1e-4);
         assert!((lock_120 - 30.0).abs() < 1e-4);
+        assert!((lock_240 - 30.0).abs() < 1e-4);
+
+        // 60/120/240 Hz 下等效约束柔度 cfm * fps 保持一致，避免高频软化抖动
+        let cfm_60 = 60.0 * compute_normalized_stop_cfm(false, 60.0);
+        let cfm_120 = 120.0 * compute_normalized_stop_cfm(false, 120.0);
+        let cfm_240 = 240.0 * compute_normalized_stop_cfm(false, 240.0);
+        assert!((cfm_60 - cfm_120).abs() < 1e-4);
+        assert!((cfm_120 - cfm_240).abs() < 1e-4);
     }
 }
