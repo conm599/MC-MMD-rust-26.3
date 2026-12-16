@@ -4,7 +4,7 @@
 
 # MCMMD！GO
 
-面向 Minecraft **26.4** 的 MMD（MikuMikuDance）模型、动画和物理模组。
+面向 Minecraft 的 MMD（MikuMikuDance）模型、动画和物理模组。
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
